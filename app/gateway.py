@@ -65,8 +65,8 @@ class OpenList:
         return j.get('data')
     def get(self,path): return self.api('get',{'path':path,'refresh':True})
     def listing(self,path,page=1): return self.api('list',{'path':path,'page':page,'per_page':100,'refresh':True})
-    def link(self,path):
-        d=self.get(path)
+    def link(self,path,metadata=None):
+        d=self.get(path) if metadata is None else metadata
         if d.get('is_dir'): raise ValueError('目录不能下载')
         u=urlsplit(d.get('raw_url') or ''); base=urlsplit(self.base); public=urlsplit(self.public)
         if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.fragment: raise ValueError('无可用下载链接')
@@ -264,3 +264,21 @@ def jobs(req:Request): return req.app.state.g.store.rows()
 def preview(req:Request,path:str):
     p=safe_local(req.app.state.g.root,path); fp=fingerprint(p); st=p.stat()
     return {'size':st.st_size,'allocated_bytes':st.st_blocks*512,'inode':fp[1],'hardlinks':fp[-1],'qb':qb_guard(p),'can_delete':False,'reason':'本版本不执行删除；需完成 STRM 对应关系、全部硬链接及真实群晖验收'}
+
+
+@app.get('/api/diagnostics/cloud',dependencies=[Depends(auth)])
+def diagnose_cloud(req:Request,path:str=''):
+    from .audit import cloud_diagnostic
+    return cloud_diagnostic(req.app.state.g,path)
+
+@app.get('/api/diagnostics/links',dependencies=[Depends(auth)])
+def diagnose_links(req:Request,path:str):
+    from .audit import inspect_links
+    g=req.app.state.g
+    return inspect_links(g.root,safe_local(g.root,path))
+
+@app.get('/api/diagnostics/strm',dependencies=[Depends(auth)])
+def diagnose_strm(req:Request,strm:str,cloud:str):
+    from .audit import inspect_strm
+    if not parts(cloud): raise ValueError('云端路径不能为空')
+    return inspect_strm(req.app.state.g.root,strm,cloud,env('STRM_URL_PREFIX'))

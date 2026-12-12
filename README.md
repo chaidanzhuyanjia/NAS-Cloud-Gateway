@@ -38,3 +38,11 @@
 
 ## 本地测试
 `python -m unittest discover -s tests -v`；`python -m compileall -q app tests`；`node --check app/ui.js`。测试不使用 GitHub Actions，也不连接真实 115。OpenList 与 qBittorrent 的接口版本及实际授权需部署验证。
+
+## 现场部署诊断（第二轮）
+
+- OpenList 已在群晖的 5244 端口启动，数据目录 `/volume1/docker/openlist/data`；115 授权、容器网络、HTTPS 与真实外网直连仍需确认。不要将管理密码和令牌通过明文 HTTP 提交，也不要向公网暴露管理端口。
+- 「服务状态」新增云端连接检查。留空检查 `CLOUD_PREFIX` 目录，填写相对文件路径检查元数据及 302 候选路径。结果不表示客户端已直连或已节省带宽；不返回签名 URL。
+- STRM 校验仅支持已确认的 URL 路径式映射。`STRM_URL_PREFIX` 是映射到 `CLOUD_PREFIX` 的完整地址前缀，以 `/` 结尾；例如云端 `/115` 对应 `https://files.example/d/115/`。以实际 MoviePilot STRM 内容为准，默认留空。文件必须位于已挂载的专用媒体目录内。仅校验完整路径，不按文件名猜测，不访问 STRM 中的 URL，不回显签名；pickcode 等查询参数式映射尚未适配。路径匹配不等于媒体已验证播放。
+- 「空间清理预检」新增同 inode 路径定位，扫描上限 50,000 条目或约 4 秒；不跟随符号链接、不进入 Immich 命名目录、不跨文件系统。只返回授权媒体根目录内的路径；扫描不完整、链接总数不符或文件变化时不会报告全部定位。该功能不能证明文件可安全删除。
+- 新接口：GET `/api/diagnostics/cloud?path=...`、`/api/diagnostics/strm?strm=...&cloud=...`、`/api/diagnostics/links?path=...`，均需管理员认证。媒体挂载继续只读，上传默认关闭，仍无删除 API。

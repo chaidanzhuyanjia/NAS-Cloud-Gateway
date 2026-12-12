@@ -1,16 +1,7 @@
-test_api (test_gateway.Tests.test_api) ... ok
-test_hash (test_gateway.Tests.test_hash) ... ok
-test_jobs (test_gateway.Tests.test_jobs) ... ok
-test_paths (test_gateway.Tests.test_paths) ... ok
-test_redirect (test_gateway.Tests.test_redirect) ... ok
-test_restart (test_gateway.Tests.test_restart) ... ok
-
-----------------------------------------------------------------------
-Ran 6 tests in 0.070s
-
-OK
-
-Python compileall: PASS
-Node syntax: PASS
+Deployment diagnostics regression (local isolated Linux, non-GitHub):
+11/11 unittest tests passed, including 6 existing and 5 new.
+New coverage: bounded inode scan (external hardlink and truncation), exact STRM matching and malformed/unsupported mappings, oversized and unconfigured STRM, cloud metadata routing with secret redaction, authenticated read-only diagnostics.
+python -m compileall -q app tests: PASS
+node --check app/ui.js: PASS
 Docker build: NOT RUN (Docker unavailable)
-NAS/115/QB integration: NOT RUN
+NAS/115/QB integration and real playback: NOT RUN
