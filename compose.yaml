@@ -1,0 +1,19 @@
+services:
+  gateway:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8188}:8188"
+    volumes:
+      - ${NAS_MEDIA_DIR:?Set NAS_MEDIA_DIR to the dedicated movie/music folder}:/media:ro
+      - ./data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8188/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

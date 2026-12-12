@@ -1,0 +1,40 @@
+# NAS Cloud Gateway
+
+个人群晖云端网关 · 第一轮可运行源码。独立服务，不改现有 Emby 8096/8099、MoviePilot、Immich 或下载器。默认只读挂载专用影视/音乐目录，绝不挂载整个 Volume1 或个人照片目录。
+
+## 已实现
+- 单管理员 HTTP Basic 认证（公网仅允许 HTTPS），请求头保护写接口。
+- 本地文件浏览、下载、HTTP Range；OpenList 云端文件浏览、分页、受信任下载链接 302；不自行转发云端视频。
+- SQLite 持久化批量任务、串行执行、阶段进度、服务重启后标记未完成任务。
+- 本地 SHA-1 + 云端文件大小/明确 SHA-1 比对；上传可选，发送 SHA-1 给 OpenList 以利用驱动的秒传能力（未实测）；已存在同名对象拒绝上传。避免其他程序同时写同一目标目录，OpenList 接口并非原子 no-clobber。
+- 本地硬链接计数、inode、分配空间与 qBittorrent 全任务只读检查；任何文件均不自动删除。多个链接或未知目录保守阻塞。
+- 独立中文 Web UI、请求类型计数、Docker Compose 配置。
+
+## 预部署检查
+1. 群晖检查 `docker ps`、`docker compose version`、`ss -lnt`；确认 8188 未占用。先确认是否已有 OpenList 实例，若已有则复用；若无，参照 [官方安装说明](https://doc.oplist.org/guide/installation/docker) 安装稳定版本，独立配置目录，禁止盲目覆盖现有服务。115 使用 [官方开放平台驱动](https://doc.oplist.org/guide/drivers/115_open)，需单独核实授权、令牌更新和 302 策略。不要复制 MoviePilot 凭证到未经授权的应用。
+2. OpenList 建立仅面向允许的 115 专用目录的服务账号/token；确认 115 Web 代理关闭、WebDAV 302 模式可用。OpenList 自己提供 WebDAV，本项目不重复实现 DAV 协议；现有客户端是否支持跳转及 Range 要逐一验证。配置 OpenList 的公网 HTTPS 地址，确保签名链接及权限限制有效。
+3. 在 `/volume1/docker/nas-cloud-gateway` 解压，复制 `.env.example` 到 `.env`，填写实际媒体目录、服务地址、密码及 Token。`CLOUD_HOSTS` 只填写实际验证过的云端 DNS 后缀，不要用泛域名或任意地址。`OPENLIST_URL` 必须是容器可访问地址，不是容器自己的 localhost；如需共享 Docker 网络，另行配置。`OPENLIST_PUBLIC_URL` 为客户端可访问的 HTTPS 地址。`EMBY_URL` 填现有 8099 HTTPS 入口，仅作为快捷入口。
+4. `mkdir -p data; chown 10001:10001 data; chmod 700 data; chmod 600 .env`。确保容器 UID 10001 能读取专用媒体目录，勿扩大系统共享权限。以 DSM 反向代理 HTTPS 接入 8188，默认仅绑定 NAS 回环。`docker compose config --quiet`、`docker compose up -d --build`。若 Synology 使用旧版 compose，可使用其对应命令。
+5. 先只读验证：登录网关、浏览本地和云端、下载、核验已转移的小文件。对外网播放同时检查群晖网络上行及客户端实际请求目标，不能从 302 次数推断节省流量。
+6. QB 检查需配置容器可访问 URL、账号和路径映射 `QB_PATH_PREFIX`（QB 容器内路径）与 `QB_MOUNT_PREFIX`（本容器相应只读目录）。如需要额外只读映射，先明确实际目录后手动添加；未知路径不判为安全。
+
+## 上传开关与限制
+默认关闭 `UPLOAD_ENABLED`、`EGRESS_LIMIT_VERIFIED`。只有验证 OpenList 到 115 的实际公网出口合计不超过 1 Mbps 后才可开启两个开关。网关发送到 OpenList 的速率限制为 125000 bytes/s，不能保证 OpenList 缓存后二次上传仍遵守公网限速。不要将这个开关误认为出口限速器。上传状态仅显示网关到 OpenList 的发送进度，非 115 实时进度；上传完成仍需云端核验。秒传由 OpenList 驱动实现，未承诺一定命中。目标父目录需已存在。保留原件；不覆盖、不自动重试不确定的上传结果。
+
+## 后续集成
+- 保留 MoviePilot 生成 STRM；需要核实实际插件配置和 STRM 格式才能建立可验证的精确路径映射，禁止仅按文件名关联。
+- 自研音乐 App / CineNAS TV：可使用 `/api/list` 和 `/download?source=cloud&path=...` 接入。应用需要安全保存认证、处理跨域跳转时不携带 NAS 认证头，重新请求过期链接，并实测格式/Range。尚未修改两仓源码。
+- Audio Station、File Station、Synology Drive：先使用独立云端文件入口；原生接口改造待实际设备和协议验证，未实现。
+- DSM 桌面独立快捷方式：先以 DSM HTTPS 入口验证，未安装原生套件。
+- 实际硬链接清理：必须完成云端校验、STRM 文件对应关系、真实播放、全部 inode 路径、做种状态及文件占用验证后，再实现带单独确认的清理。当前没有删除 API，默认媒体只读。
+- Immich 完全不接入、不扫描、不迁移、不清理。
+
+## API
+所有接口除 `/health` 都要求 Basic auth。写接口另需 `X-Gateway-Action: 1`。
+- GET `/api/status`；GET `/api/list?source=local|cloud&path=...&page=1`
+- GET/HEAD `/download?source=local|cloud&path=...`（路径相对于允许目录）
+- POST `/api/jobs`：`{"jobs":[{"local":"电影/a.mkv","cloud":"电影/a.mkv","mode":"verify"}]}`，最多100条；可选 `upload`。
+- GET `/api/jobs`，GET `/api/cleanup-preview?path=...`
+
+## 本地测试
+`python -m unittest discover -s tests -v`；`python -m compileall -q app tests`；`node --check app/ui.js`。测试不使用 GitHub Actions，也不连接真实 115。OpenList 与 qBittorrent 的接口版本及实际授权需部署验证。
