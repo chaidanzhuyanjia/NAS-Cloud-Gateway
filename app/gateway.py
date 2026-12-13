@@ -7,6 +7,7 @@ from .job_store import JobStore, MAX_BATCH
 from .cloud_ops import prepare_upload
 from .traffic import Traffic, TrafficMiddleware
 from .recovery import recovery_target
+from .evidence import Evidence
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
@@ -109,7 +110,7 @@ class Gateway:
     def __init__(self,root,cloudprefix,ol,store,allow_upload=False):
         self.root=Path(root);
         if not parts(cloudprefix): raise ValueError('云端范围不能为空')
-        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock()
+        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock(); self.evidence=Evidence(store.path)
     def submit(self,jobs):
         for j in jobs:
             if j.mode not in ('verify','upload'): raise ValueError('未知任务')
@@ -146,6 +147,7 @@ class Gateway:
             if rh is None: raise ValueError('云端未提供明确 SHA-1，不能确认完整性')
             if rh!=h: raise ValueError('SHA-1 不一致')
             if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
+            self.evidence.record(i,j.local,cp,self.ol.base,fp,h)
             self.store.update(i,'verified',size,size,'云端元数据大小及 SHA-1 匹配；未删除本地文件')
         except Exception as e:
             # Do not store upstream error strings that may contain private URLs/tokens.
@@ -274,6 +276,27 @@ def reverify_job(req:Request,ident:str,b:RecoveryRequest):
             raise HTTPException(409,'OpenList 服务地址已变化，请刷新')
         job=Job(**recovery_target(g,ident,b.expected_prefix))
         return {'ids':g.submit([job])}
+
+@app.get('/api/jobs/{ident}/evidence',dependencies=[Depends(auth)])
+def job_evidence(req:Request,ident:str):
+    g=req.app.state.g
+    with closing(g.store.db()) as c:
+        row=c.execute('select local,cloud,state from jobs where id=?',(ident,)).fetchone()
+    if row is None or row['state']!='verified':
+        raise HTTPException(404,'没有已完成核验的任务')
+    p=safe_local(g.root,row['local'])
+    fp=fingerprint(p)
+    cp=cloudpath(g.prefix,row['cloud'])
+    result=g.evidence.assess(ident,row['local'],cp,g.ol.base,fp)
+    if result['state']=='record_matches':
+        remote=g.ol.get(cp)
+        if (not isinstance(remote,dict) or remote.get('is_dir') or remote.get('size')!=fp[2]
+                or remote_sha1(remote)!=result['sha1'] or fingerprint(p)!=fp):
+            result={'state':'changed','detail':'云端元数据或本地文件已变化，请重新核验'}
+        else:
+            result['state']='metadata_matches'
+            result['detail']='本地状态与原核验记录匹配，云端大小及SHA-1重新查询一致；真实播放、硬链接及做种检查仍需完成'
+    return {**result,'local':row['local'],'cloud':row['cloud'],'can_delete':False}
 
 @app.get('/api/traffic',dependencies=[Depends(auth)])
 def traffic_history(req:Request):

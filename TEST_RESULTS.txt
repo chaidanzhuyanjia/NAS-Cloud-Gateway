@@ -15,3 +15,5 @@ Round 6 supplement: 16/16 local unit tests PASS on original ZIP + metadata-aware
 Round 7: standalone job_store.py (blob d2bcdf3f10de5f4513ad263c789ae0d7999552ee) 6/6 local unittest PASS. Original standalone test blob c20ff6bfedd6f3b34b569e83bf2a06fef9513d4c; repository test adapts module import to app.job_store. No integrated branch, browser, Docker or NAS test executed. No deployment.
 
 Round 8: 10/10 local unittest PASS on standalone cloud_ops, traffic (FastAPI TestClient fixture), recovery and previously tested JobStore; compileall PASS. New module/test SHAs are recorded in commit. Integrated current branch, browser, Docker and real NAS/115 tests NOT RUN. No deployment.
+
+Round 8 supplement: Evidence module persistence and changed-input test PASS, standalone suite 11/11 PASS; compileall PASS. Integrated gateway evidence endpoint and modified original tests not executed. No real NAS or cloud operations.

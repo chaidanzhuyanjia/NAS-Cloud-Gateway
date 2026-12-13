@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from app.gateway import app, safe_local, parts, remote_sha1, OpenList, Gateway, JobStore, Job
 
 class FakeCloud:
+    base='http://openlist:5244'
     def __init__(self,h,size): self.h=h;self.size=size
     def get(self,p): return {'size':self.size,'is_dir':False,'hash_info':{'SHA-1':self.h}}
     def listing(self,p,page): return {'total':1,'content':[{'name':'a.bin','is_dir':False}]}
@@ -37,6 +38,7 @@ class Tests(unittest.TestCase):
         try:
             g.run(db.add('a.bin','a.bin','verify'),Job(local='a.bin',cloud='a.bin'))
             self.assertEqual(db.rows()[0]['state'],'verified')
+            self.assertEqual(g.evidence.lookup(db.rows()[0]['id'])['sha1'],self.h)
             g.run(db.add('a.bin','a.bin','upload'),Job(local='a.bin',cloud='a.bin',mode='upload'))
             self.assertEqual(db.rows()[0]['state'],'blocked'); self.assertTrue(self.p.exists())
             g.ol.h='0'*40;g.run(db.add('a.bin','a.bin','verify'),Job(local='a.bin',cloud='a.bin'))
