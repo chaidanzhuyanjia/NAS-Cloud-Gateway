@@ -43,9 +43,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(db.rows()[0]['state'],'blocked')
         finally:g.pool.shutdown()
     def test_api(self):
-        with patch.dict(os.environ,{'GATEWAY_PASSWORD':'long-test-password','GATEWAY_USERNAME':'admin','MEDIA_ROOT':str(self.media),'DB_PATH':str(self.root/'api.sqlite'),'UPLOAD_ENABLED':'false','QB_URL':''}):
+        with patch.dict(os.environ,{'GATEWAY_PASSWORD':'test7','GATEWAY_USERNAME':'admin','MEDIA_ROOT':str(self.media),'DB_PATH':str(self.root/'api.sqlite'),'UPLOAD_ENABLED':'false','QB_URL':''}):
             with TestClient(app) as c:
-                auth=('admin','long-test-password'); self.assertEqual(c.get('/api/list?source=local').status_code,401)
+                auth=('admin','test7'); self.assertEqual(c.get('/api/list?source=local').status_code,401)
                 self.assertEqual(c.get('/',auth=auth).status_code,200)
                 self.assertEqual(c.get('/api/list?source=local',auth=auth).json()['content'][0]['name'],'a.bin')
                 r=c.get('/download?source=local&path=a.bin',headers={'Range':'bytes=1-3'},auth=auth);self.assertEqual(r.status_code,206);self.assertEqual(r.content,b'bcd')

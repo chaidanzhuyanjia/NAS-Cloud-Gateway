@@ -68,3 +68,7 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 - `cloud_endpoint_candidate=false`：可能由 NAS/OpenList 中转，或终端不是已指定的云端地址；不能据此认定卸载成功。
 - 真实验收需另外进行长视频播放、拖动进度条、对照播放前后的 NAS 网卡上行流量，并检查客户端兼容性。只靠两个小 Range 样本无法证明整部视频播放、首次上传限速或长期上行节省。
 
+
+## 网关登录密码
+
+`GATEWAY_PASSWORD` 由使用者自行设置，不要求固定长度或字符类型，仅禁止空密码。公网访问建议选择独立且不易猜测的密码并使用 HTTPS；这是建议，不是强制复杂度规则。GitHub 下载令牌、OpenList API Token 与网关登录密码用途不同。不要公开令牌或配置文件。

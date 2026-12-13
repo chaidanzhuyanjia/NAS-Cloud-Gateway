@@ -210,7 +210,7 @@ def qb_guard(p):
 
 @asynccontextmanager
 async def lifespan(app):
-    if len(env('GATEWAY_PASSWORD'))<16: raise RuntimeError('GATEWAY_PASSWORD 至少16字符')
+    if not env('GATEWAY_PASSWORD'): raise RuntimeError('请设置网关登录密码')
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),env('CLOUD_PREFIX','/115'),OpenList(env('OPENLIST_URL'),env('OPENLIST_TOKEN'),env('OPENLIST_PUBLIC_URL'),[h.strip().lower() for h in env('CLOUD_HOSTS').split(',') if h.strip()]),JobStore(env('DB_PATH','/data/jobs.sqlite')),flag('UPLOAD_ENABLED') and flag('EGRESS_LIMIT_VERIFIED'))
     app.state.metrics={'local_requests':0,'cloud_candidate':0,'openlist_redirect_or_proxy':0}
     yield
@@ -219,7 +219,7 @@ async def lifespan(app):
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 def auth(c:HTTPBasicCredentials=Depends(security)):
     ok=secrets.compare_digest(c.username.encode(),env('GATEWAY_USERNAME','admin').encode()) & secrets.compare_digest(c.password.encode(),env('GATEWAY_PASSWORD').encode())
-    if not ok or len(env('GATEWAY_PASSWORD'))<16: raise HTTPException(401,'认证失败',headers={'WWW-Authenticate':'Basic'})
+    if not ok or not env('GATEWAY_PASSWORD'): raise HTTPException(401,'认证失败',headers={'WWW-Authenticate':'Basic'})
 def mutation(x_gateway_action:str=Header(default='')):
     if x_gateway_action!='1': raise HTTPException(403,'缺少操作请求头')
 @app.middleware('http')
