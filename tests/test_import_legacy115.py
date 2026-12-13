@@ -27,3 +27,19 @@ class ImportLegacyTests(unittest.TestCase):
             self.assertEqual(cfg['CLOUD_BACKEND'],'115')
             self.assertNotIn('OPENLIST_TOKEN',cfg)
             self.assertNotIn('PAN115_ACCESS_TOKEN',public(cfg))
+
+    def test_wal_snapshot_contains_committed_rows(self):
+        with tempfile.TemporaryDirectory() as t:
+            db=Path(t)/'data.db'
+            c=sqlite3.connect(db)
+            try:
+                c.execute('PRAGMA journal_mode=WAL')
+                c.execute('PRAGMA wal_autocheckpoint=0')
+                c.execute('create table x_storages(driver text,mount_path text,addition text,disabled int)')
+                c.execute('insert into x_storages values(?,?,?,?)',('115 Open','/115',json.dumps({'access_token':'a','refresh_token':'r','root_folder_id':'0'}),0))
+                c.commit()
+                wal=Path(str(db)+'-wal');self.assertTrue(wal.exists())
+                before=(db.read_bytes(),wal.read_bytes())
+                self.assertEqual(extract(db,'/115'),('a','r','0'))
+                self.assertEqual(before,(db.read_bytes(),wal.read_bytes()))
+            finally:c.close()

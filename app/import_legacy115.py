@@ -4,6 +4,8 @@ import json
 import os
 import re
 import sqlite3
+import shutil
+import tempfile
 from pathlib import Path
 from contextlib import closing
 from . import settings
@@ -11,6 +13,19 @@ from .pan_tokens import Tokens
 from .direct115 import NativeCloud
 
 def extract(db, mount):
+    # The legacy service must be stopped. A read-only mount may lack a writable
+    # WAL shared-memory file. Copy durable database and journal files, not SHM.
+    with tempfile.TemporaryDirectory(prefix='legacy115-') as work:
+        snapshot=Path(work)/'data.db'
+        shutil.copyfile(db,snapshot)
+        for suffix in ('-wal','-journal'):
+            side=Path(str(db)+suffix)
+            if side.exists():shutil.copyfile(side,Path(str(snapshot)+suffix))
+        with closing(sqlite3.connect(snapshot)) as conn:
+            conn.execute('PRAGMA schema_version').fetchone()
+        return extract_snapshot(snapshot,mount)
+
+def extract_snapshot(db, mount):
     rows=[]
     with closing(sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True)) as conn:
         conn.row_factory=sqlite3.Row
@@ -35,6 +50,10 @@ def run(database, mount=None):
     tokens=Tokens(path.with_name('pan115-tokens.json'))
     mount=mount or cfg['CLOUD_PREFIX']
     access,refresh,cid=extract(database,mount)
+    if cfg['PAN115_REFRESH_TOKEN'] and cfg['PAN115_REFRESH_TOKEN']!=refresh:
+        raise ValueError('已有不同115授权，拒绝覆盖')
+    if tokens.path.exists() and tokens.state(access,refresh).get('pending'):
+        raise ValueError('此前刷新结果不明确，禁止重复刷新')
     cfg=settings.validate({**cfg,'CLOUD_BACKEND':'115','PAN115_ACCESS_TOKEN':access,'PAN115_REFRESH_TOKEN':refresh,'PAN115_ROOT_CID':cid})
     # Persist the original seed before any request that may rotate it.
     settings.save(path,cfg)
@@ -57,7 +76,11 @@ def main():
     p.add_argument('--mount',default=None)
     args=p.parse_args()
     try:run(args.database,args.mount)
-    except Exception:
-        raise SystemExit('导入或115只读核验失败：请检查旧数据库、挂载前缀和授权状态；勿重启旧服务、勿删除数据。')
+    except sqlite3.Error as e:
+        raise SystemExit('SQLite读取失败：'+type(e).__name__+' / '+str(e)) from None
+    except OSError as e:
+        raise SystemExit('文件访问失败：'+type(e).__name__+' / errno='+str(e.errno)) from None
+    except Exception as e:
+        raise SystemExit('导入或115只读核验失败：'+type(e).__name__+'；勿重启旧服务、勿删除数据。') from None
 
 if __name__=='__main__':main()

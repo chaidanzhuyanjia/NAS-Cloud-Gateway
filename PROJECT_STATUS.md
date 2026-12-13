@@ -1,5 +1,7 @@
 # PROJECT_STATUS
 
+- 2026-12-13 NAS用户截图：新镜像已构建，旧gateway和OpenList均已停机；导入器在SQLite只读读取时报OperationalError，新令牌未保存、刷新记录不存在。修复：从已停止的旧数据库复制DB及持久WAL/回滚日志至私有临时目录，重新创建SHM，仅操作副本；新增WAL夹具和已有不同授权/待确认刷新保护，尚未在真实NAS验证。现有已构建镜像可通过同样的临时副本方式继续接管，无需重复构建。禁止删除旧数据或重复刷新。
+
 - 最新验证：修枪小罗既有验收目录，Python 3.12.2实际checkout fdca8d2109481c2b3ec3f222a01f9d30aea8b7fb；直连8/8、旧授权导入1/1、原生115 5/5、迁移计划6/6，共20/20；compileall和两份JS语法检查均退出0。真实115、OSS网络、DSM Compose和实际生产清理未执行。仅一次性导入容器临时授予DAC_OVERRIDE/CHOWN以跨旧UID读取并恢复新数据UID，运行网关仍cap_drop ALL。旧OpenList兼容测试/退役宿主机限速工具未全量清理和验证，不作为新运行路径。用户自行部署；不启动旧容器，不改MoviePilot/Emby。
 
 ## 最新：115授权所有权移交
