@@ -2,6 +2,15 @@
 
 ## 当前有效状态（优先于下方历史记录）
 
+- 权威开发分支：dev/deployment-diagnostics HEAD。本轮基线 065b3e26ece9742a05bc6cd8af3b8114b319e1d9，连续实现原生115 hash-only 秒传及 Pickcode 关联、宿主机清理执行原语、Unix socket 限速代理及网页操作、Emby 会话进度诊断、qBittorrent 同 inode 引用保护。
+- 真实执行结果：73/73 Python 联合测试通过，compileall 和 Node 语法检查通过；离线 Chromium 桌面/移动端回归通过。临时文件 unlink 与本地 Unix socket 实际执行；115、Emby、QB、tc 均为模拟服务/命令测试。没有真实 NAS 流量、真实播放、真实秒传或生产删除证明。当前隔离 Linux 无 Docker/Podman，真实 HTTP 浏览器导航此前受环境管理策略限制。
+- 原生秒传需正确的现有115 OAuth Access Token、与OpenList一致的CID，未自动获取或刷新凭证；未命中绝不回退完整文件上传。Pickcode按配置的实际接口匹配。Emby API与STRM路径映射均需实机填写，播放进度只为辅助证据。
+- 清理原语尚未接生产调用方，媒体挂载保持只读，生产删除禁用。限速代理尚未安装，真实 WAN 1 Mbps/LAN 不限速尚未验证，上传开关保持原约束。
+- Audio Station、File Station、Synology Drive 尚未完成实际适配；已识别 CineNAS 和 -NASPlayer 仓库，但默认分支未找到 PROJECT_STATUS.md，权威开发分支未确认，未修改客户端源码。
+- 全量发布条件未达成，不部署现有群晖、不修改 Emby 8099/MoviePilot/OpenList、不接入 Immich、不使用 GitHub Actions。下一目标：确认客户端分支；真实服务身份/CID和样本联调、将清理原语接入受限宿主机执行器并建立可恢复记录、宿主机代理安装与回滚方案、实际应用接入及 Docker/真实浏览器/群晖验收。
+
+## 前轮状态（历史，仅供追踪）
+
 - 第十轮（基线 065b3e26ece9742a05bc6cd8af3b8114b319e1d9）：新增115原生仅秒传模式、指定区间二次SHA-1、未命中不发送内容、异常结果复核；现有迁移队列与网页配置接入。新增基于实际接口URL和原生元数据交叉核验的MoviePilot Pickcode自动关联。65/65 Python联合测试通过，compileall、Node语法检查通过；本轮真实115/Emby/浏览器/Docker/NAS未执行。原生模式需有效的115 OAuth Access Token 与同一账号实际CID，不自动提取OpenList凭证；未实现自动刷新。仍需安全删除、实际流量控制、客户端深度接入和完整发布验收，保持现有部署不变。
 
 - 权威开发分支：dev/deployment-diagnostics，当前 HEAD；已测试源码基线 c1568208105d938a533af6b72325ca3b79df5ad8，本次仅新增已运行的浏览器测试脚本及发布验收记录。main 未修改。

@@ -61,6 +61,17 @@ def review(g, local, cloud, strm_directory='STRM'):
     before = fingerprint(p)
     allocated = p.stat().st_blocks * 512
     links = inspect_links(g.root, p)
+    strm = associate(g, cloud, strm_directory)
+    qb = qb_guard(p, g.settings)
+    unchanged = fingerprint(p) == before
+    return {'links': links, 'strm': strm, 'qb': qb, 'unchanged': unchanged,
+            'logical_bytes': before[2], 'allocated_bytes': allocated,
+            'potential_bytes': allocated if unchanged and links['all_links_located'] else 0,
+            'can_delete': False, 'released_bytes': None,
+            'detail': '仅估算全部链接删除后的已分配块上限；快照、共享块、打开句柄及真实播放未核实，禁止自动删除。'}
+
+
+def associate(g, cloud, strm_directory):
     pickcode=None; pickcode_status='未配置'
     endpoint=g.settings.get('MP_STRM_ENDPOINT','')
     if endpoint:
@@ -76,10 +87,4 @@ def review(g, local, cloud, strm_directory='STRM'):
         except (ValueError,OSError,httpx.HTTPError): pickcode_status='原生查询失败'
     strm = find_strm(g.root, cloud, g.settings.get('STRM_URL_PREFIX',''), strm_directory,pickcode=pickcode,endpoint=endpoint)
     strm['pickcode_status']=pickcode_status
-    qb = qb_guard(p, g.settings)
-    unchanged = fingerprint(p) == before
-    return {'links': links, 'strm': strm, 'qb': qb, 'unchanged': unchanged,
-            'logical_bytes': before[2], 'allocated_bytes': allocated,
-            'potential_bytes': allocated if unchanged and links['all_links_located'] else 0,
-            'can_delete': False, 'released_bytes': None,
-            'detail': '仅估算全部链接删除后的已分配块上限；快照、共享块、打开句柄及真实播放未核实，禁止自动删除。'}
+    return strm

@@ -190,7 +190,6 @@ def qb_guard(p, config=None):
             r=c.get(base+'/api/v2/torrents/info'); r.raise_for_status(); ts=r.json()
             if not isinstance(ts,list): raise ValueError()
             fp=fingerprint(p)
-            if fp[-1]>1: return '存在多个硬链接；必须完整定位所有链接后再清理'
             for t in ts:
                 save=PurePosixPath(t['save_path']); content=PurePosixPath(t['content_path']); prefix=PurePosixPath(hostprefix)
                 r=c.get(base+'/api/v2/torrents/files',params={'hash':t['hash']}); r.raise_for_status(); files=r.json()
@@ -202,6 +201,7 @@ def qb_guard(p, config=None):
                     q=safe_local(mountprefix,str(raw.relative_to(prefix)))
                     if not q.exists(): return '做种文件路径未确认；禁止清理'
                     if q.samefile(p): return 'qBittorrent 任务仍引用该文件；禁止清理'
+            if fingerprint(p)!=fp: return '文件状态变化；禁止清理'
             return '当前任务列表未发现同 inode；仍需 STRM、打开句柄及完整路径验证'
     except Exception: return 'qBittorrent 检查失败；禁止清理'
 
@@ -410,3 +410,8 @@ install_webdav(app, auth)
 
 from .host_control import install as install_host_control
 install_host_control(app, auth, mutation)
+
+@app.get('/api/diagnostics/playback',dependencies=[Depends(auth)])
+def diagnose_playback(req:Request,cloud:str):
+    from .playback import observe
+    return observe(req.app.state.g,cloud)

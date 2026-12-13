@@ -11,9 +11,10 @@ DEFAULTS = {
     'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
     'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'UPLOAD_RATE_KBPS': '1000', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
     'QB_PATH_PREFIX': '', 'QB_MOUNT_PREFIX': '',
+    'EMBY_API_URL': '', 'EMBY_API_KEY': '', 'EMBY_STRM_PATH_PREFIX': '',
     'PAN115_ACCESS_TOKEN': '', 'PAN115_ROOT_CID': '', 'MP_STRM_ENDPOINT': '',
 }
-SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD', 'PAN115_ACCESS_TOKEN'}
+SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD', 'PAN115_ACCESS_TOKEN', 'EMBY_API_KEY'}
 
 
 def validate(values):
@@ -23,7 +24,7 @@ def validate(values):
     for v in values.values():
         if not isinstance(v, str) or len(v) > 16384 or any(ord(c) < 32 for c in v):
             raise ValueError('配置字段格式错误')
-    for key in ('OPENLIST_URL', 'OPENLIST_PUBLIC_URL', 'EMBY_URL', 'STRM_URL_PREFIX', 'QB_URL', 'MP_STRM_ENDPOINT'):
+    for key in ('OPENLIST_URL', 'OPENLIST_PUBLIC_URL', 'EMBY_URL', 'STRM_URL_PREFIX', 'QB_URL', 'MP_STRM_ENDPOINT', 'EMBY_API_URL'):
         v = values[key]
         if not v:
             continue
@@ -54,7 +55,7 @@ def validate(values):
         raise ValueError('请输入有效的网关发送速率（kbps）')
     if not values['STRM_SCAN_DIR'] or values['STRM_SCAN_DIR'].startswith('/') or not parts(values['STRM_SCAN_DIR']):
         raise ValueError('STRM 扫描目录必须是媒体根目录下的相对路径')
-    for key in ('QB_PATH_PREFIX', 'QB_MOUNT_PREFIX'):
+    for key in ('QB_PATH_PREFIX', 'QB_MOUNT_PREFIX', 'EMBY_STRM_PATH_PREFIX'):
         v = values[key]
         if v and (not PurePosixPath(v).is_absolute() or not parts(v)):
             raise ValueError(key + ' 需填写绝对目录')
@@ -87,7 +88,7 @@ def merge(old, patch):
     for key in SECRET:
         if key in patch and patch[key] == '':
             result[key] = old[key]
-    for url, secret in (('OPENLIST_URL', 'OPENLIST_TOKEN'), ('QB_URL', 'QB_PASSWORD')):
+    for url, secret in (('OPENLIST_URL', 'OPENLIST_TOKEN'), ('QB_URL', 'QB_PASSWORD'), ('EMBY_API_URL', 'EMBY_API_KEY')):
         if result[url].rstrip('/') != old[url].rstrip('/') and old[secret] and not patch.get(secret):
             raise ValueError('更改服务地址时，请重新填写该服务的凭证')
     return validate(result)

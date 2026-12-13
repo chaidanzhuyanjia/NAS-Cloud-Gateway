@@ -35,3 +35,5 @@ Round 10: 65/65 integrated Python unittest PASS, compileall and both JS node --c
 Round 10 cleanup: 68/68 integrated unittest PASS including real temporary-directory multi-link unlink, fail-closed gates and simulated partial failure. Cloud/playback/QB callback fixtures only. Host PID namespace, actual NAS filesystem and production execution not tested or enabled.
 
 Round 10 egress: 71/71 integrated unittest PASS (real local Unix-socket IPC, fake tc); desktop/mobile offline Chromium smoke passed before final host permission tightening, Node syntax/compileall passed. Actual privileged tc, DSM interface throughput, Docker deployment NOT RUN.
+
+Round 10 final: 73/73 integrated unittest PASS, compileall and node --check PASS; offline Chromium desktop/mobile smoke PASS. Emby session observation and qBittorrent cross-hardlink checks use MockTransport. No Docker/Podman executable in isolated environment; no real provider, client playback, NAS or production deletion tests. No deployment.

@@ -115,3 +115,6 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 宿主机清理底层 app/host_cleanup.py 仅作为独立执行原语；显式维护窗口与确认、完整硬链接、实时外部检查通过才执行。未接生产调用方、未开放网页删除。多文件unlink非原子事务，失败保留剩余链接并返回部分结果。statvfs差值仅为文件系统空闲块实际观察，非单文件独占释放量；受并行写入、Btrfs共享块和快照影响。
 
 宿主机限速网页控制已接入可选Unix socket代理 tools/host_egress_agent.py。管理员部署时配置实际网卡、链路Mbps、LAN CIDR、可选旁路由代理IP和端口、专用nas-cloud-gateway-agent/egress.sock及socket_gid。主网关仅通过部署变量EGRESS_AGENT_SOCKET连接；不开放任意shell、不会自动授予容器root/NET_ADMIN。状态记录boot id和tc规则签名，非本工具规则拒绝覆盖；规则变动需停用再启用；restore_on_start需管理员显式选择。默认速率1000 kbps，实际WAN/LAN、DSM tc兼容性及开机服务安装仍待实机确认；不自动启用上传。部署尚未执行。
+
+### Emby 播放观察及跨硬链接做种检查
+可选填写 EMBY_API_URL（含实际 API 前缀）、EMBY_API_KEY、EMBY_STRM_PATH_PREFIX，不改既有 Emby 访问地址。联合预检的播放观察按钮对匹配 STRM 的同一会话/媒体源进行两次只读采样，观察客户端报告播放进度变化；不代表实际解码、云端直连或删除许可。qBittorrent 全部任务（包括暂停）按路径映射检查同 inode，不因存在多个硬链接而跳过检查。生产清理仍禁用。
