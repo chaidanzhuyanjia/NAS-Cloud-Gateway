@@ -76,7 +76,7 @@ def associate(g, cloud, strm_directory):
     pickcode=None; pickcode_status='未配置'
     endpoint=g.settings.get('MP_STRM_ENDPOINT','')
     if endpoint:
-        from .native115 import client_from, native_matches, PICK
+        from .native115 import native_matches, PICK
         from .gateway import cloudpath, remote_sha1
         import httpx
         try:

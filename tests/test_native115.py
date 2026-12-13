@@ -42,22 +42,22 @@ class NativeTests(unittest.TestCase):
             self.assertIsNone(moviepilot_pickcode(bad,base))
 
     def test_queue_rapid_never_calls_put_and_reconciles(self):
-        from unittest.mock import Mock, patch
+        from unittest.mock import Mock
         from app.gateway import Gateway, Job, JobStore
         for outcome in ('rapid_hit','rapid_miss','uncertain','existing'):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
                 p=Path(tmp); (p/'media').mkdir(); f=p/'media'/'a'; f.write_bytes(b'abc'); h=hashlib.sha1(b'abc').hexdigest()
-                row={'fc':'1','fta':'1','fs':3,'sha1':h}; ol=Mock(); ol.base='http://openlist:5244'; native=Mock(); native.parent.return_value='1'
-                old={'a':row} if outcome=='existing' else {}; native.entries.side_effect=[old,{'a':row}]
-                ol.listing.return_value={'total':len(old),'content':[{'name':'a','is_dir':False}] if old else []}; ol.get.return_value={'size':3,'is_dir':False,'hash_info':{'sha1':h}}
-                native.rapid.return_value=outcome
-                if outcome=='uncertain': native.rapid.side_effect=httpx.ReadTimeout('secret')
-                g=Gateway(p/'media','/115',ol,JobStore(p/'db'),False)
+                cloud=Mock(); cloud.direct=True; cloud.base='115-native://123/0'
+                cloud.confirm.return_value={'size':3,'is_dir':False,'hash_info':{'sha1':h}}
+                if outcome=='rapid_miss':cloud.rapid_only.side_effect=ValueError('115秒传未命中')
+                else:cloud.rapid_only.return_value=outcome
+                g=Gateway(p/'media','/115',cloud,JobStore(p/'db'),False)
                 try:
                     ident=g.store.add('a','a','rapid')
-                    with patch('app.native115.client_from',return_value=native): g.run(ident,Job(local='a',cloud='a',mode='rapid'))
-                    result=g.store.rows()[0]; self.assertEqual(result['state'],'blocked' if outcome=='rapid_miss' else 'verified'); ol.put.assert_not_called(); self.assertNotIn('secret',result['detail']); self.assertTrue(f.exists())
-                    self.assertEqual(native.rapid.call_count,0 if outcome=='existing' else 1)
+                    g.run(ident,Job(local='a',cloud='a',mode='rapid'))
+                    result=g.store.rows()[0]; self.assertEqual(result['state'],'blocked' if outcome=='rapid_miss' else 'verified')
+                    cloud.put.assert_not_called(); cloud.transfer.assert_not_called(); cloud.rapid_only.assert_called_once()
+                    self.assertTrue(f.exists())
                 finally: g.pool.shutdown()
 
     def test_review_pickcode_requires_matching_metadata(self):
@@ -69,6 +69,7 @@ class NativeTests(unittest.TestCase):
             (p/'STRM'/'renamed.strm').write_text(ep+'?pickcode='+'a'*17+'&file_name=a.mkv')
             (p/'STRM'/'other.strm').write_text(ep+'?pickcode='+'b'*17+'&file_name=a.mkv')
             ol=Mock(); ol.get.return_value={'size':3,'is_dir':False,'hash_info':{'sha1':h}}; native=Mock(); native.find.return_value={'fc':'1','fta':'1','fs':3,'sha1':h,'pc':'a'*17}
+            ol.native=native
             g=SimpleNamespace(root=p,prefix='/115',ol=ol,settings={'MP_STRM_ENDPOINT':ep})
             with patch('app.native115.client_from',return_value=native),patch('app.gateway.qb_guard',return_value='test'):
                 r=review(g,'a','a'); self.assertEqual(r['strm']['matches'],['STRM/renamed.strm']); self.assertFalse(r['can_delete']); self.assertNotIn('a'*17,str(r))

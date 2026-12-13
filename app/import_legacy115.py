@@ -42,7 +42,12 @@ def run(database, mount=None):
     try:
         cloud=NativeCloud(cfg,tokens=tokens)
         cloud.listing(cfg['CLOUD_PREFIX'],1)
-        print('115授权已接管，账户及目录读取成功；旧服务不得重启。')
+        # Verify refresh ownership once, unless this seed has already rotated.
+        row=tokens.state(access,refresh)
+        if not row['expires']:
+            tokens.access(access,refresh,rejected=row['access'])
+            cloud.listing(cfg['CLOUD_PREFIX'],1)
+        print('115授权已接管，账户、令牌刷新及目录读取成功；旧服务不得重启。')
     finally:
         if tokens.path.exists() and os.geteuid()==0:os.chown(tokens.path,10001,10001)
 

@@ -112,7 +112,7 @@ class Gateway:
                 self.require_upload()
                 self.store.update(i,'uploading',0,size)
                 try:
-                    outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=int(self.settings['UPLOAD_RATE_KBPS'])*125)
+                    outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125)
                 except (httpx.HTTPError,ValueError,OSError):
                     outcome='直连上传未确认，重新查询目标（不自动重传）'
             self.store.update(i,'verifying',0,size)

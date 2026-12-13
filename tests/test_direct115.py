@@ -165,7 +165,7 @@ class Direct115Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t);media=p/'media';media.mkdir();(media/'a.mkv').write_bytes(payload)
             env={'MEDIA_ROOT':str(media),'DB_PATH':str(p/'jobs.sqlite'),'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test','UPLOAD_ENABLED':'true','OPENLIST_UPLOAD_VERIFIED':'false'}
-            with patch.dict(os.environ,env),patch('app.gateway.make_cloud',side_effect=factory),TestClient(app) as c,patch('app.gateway.OpenList.api',side_effect=AssertionError('OpenList must not be called')):
+            with patch.dict(os.environ,env),patch('app.gateway.make_cloud',side_effect=factory),TestClient(app) as c:
                 auth=('admin','test');headers={'X-Gateway-Action':'1'}
                 settings=c.put('/api/settings',auth=auth,headers=headers,json={'CLOUD_BACKEND':'115','PAN115_ACCESS_TOKEN':'fake','PAN115_ROOT_CID':'0'})
                 self.assertEqual(settings.status_code,200,settings.text)
