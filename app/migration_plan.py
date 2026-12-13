@@ -1,0 +1,163 @@
+"""Read-only migration preview and explicit submission to the existing queue."""
+import hashlib
+import json
+import os
+import stat
+from pathlib import Path
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+MAX_JOBS = 100  # Existing Gateway queue capacity.
+SYSTEM_NAMES = {'@eadir', '#recycle', '@tmp', '.snapshot'}
+
+
+class PlanRequest(BaseModel):
+    sources: list[str] = Field(min_length=1, max_length=MAX_JOBS)
+    destination: str = Field(default='', max_length=2048)
+    mode: str = 'verify'
+
+
+class SubmitRequest(PlanRequest):
+    revision: str = Field(min_length=64, max_length=64)
+
+
+def excluded(name):
+    return name.casefold() in SYSTEM_NAMES or 'immich' in name.casefold()
+
+
+def build_plan(g, data):
+    from .gateway import parts, safe_local, fingerprint, cloudpath
+    if data.mode not in ('verify', 'upload'):
+        raise ValueError('未知迁移方式')
+    if data.mode == 'upload' and not g.allow_upload:
+        raise ValueError('当前上传未启用，请先验证公网出口限速')
+    root = Path(g.root).resolve(strict=True)
+    dest = parts(data.destination)
+    if any(excluded(x) for x in dest):
+        raise ValueError('目标目录不允许访问')
+    rows, seen, targets, fingerprints = [], {}, {}, []
+    skipped = examined = 0
+    for source in data.sources:
+        segments = parts(source)
+        if not segments or any(excluded(x) for x in segments):
+            raise ValueError('请选择明确的本地文件或媒体文件夹')
+        source_path = safe_local(root, source)
+        stack = [(source_path, [source_path.name])]
+        while stack:
+            path, relative = stack.pop()
+            examined += 1
+            if examined > 50000:
+                raise ValueError('目录扫描范围过大，请分目录选择')
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or excluded(path.name):
+                skipped += 1
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        if excluded(entry.name) or entry.is_symlink():
+                            skipped += 1
+                            continue
+                        if len(stack) >= 50000:
+                            raise ValueError('目录扫描范围过大，请分目录选择')
+                        stack.append((Path(entry.path), relative + [entry.name]))
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                skipped += 1
+                continue
+            local = str(path.relative_to(root))
+            cloud = '/'.join(dest + relative)
+            safe_local(root, local)
+            cloudpath(g.prefix, cloud)
+            if local in seen:
+                if seen[local] != cloud:
+                    raise ValueError('同时选择了父目录和子文件，请取消重叠选择')
+                continue
+            if cloud in targets:
+                raise ValueError('多个源文件对应同一目标，请调整选择或目标目录')
+            if len(rows) >= MAX_JOBS:
+                raise ValueError('现有队列每批最多100个文件，请分批选择；没有提交任何任务')
+            fp = fingerprint(path)
+            seen[local] = cloud
+            targets[cloud] = local
+            rows.append({'local': local, 'cloud': cloud, 'size': fp[2]})
+            fingerprints.append((local, fp))
+    if not rows:
+        raise ValueError('所选目录没有可处理的普通文件')
+    rows.sort(key=lambda r: r['local'])
+    # The revision detects changes between preview and submission, not an authorization token.
+    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, rows,
+                                          sorted(fingerprints)], ensure_ascii=False).encode()).hexdigest()
+    return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
+            'skipped': skipped, 'revision': revision, 'cloud_prefix': g.prefix,
+            'mode': data.mode, 'upload_enabled': g.allow_upload,
+            'note': '仅预览路径和逻辑文件大小；云端子目录需已存在，未校验文件内容，未上传或删除。'}
+
+
+def mount_status(root):
+    root = Path(root).resolve(strict=True)
+    mounts = set()
+    try:
+        with open('/proc/self/mountinfo', encoding='utf-8') as file:
+            for line in file:
+                fields = line.split()
+                if len(fields) > 5:
+                    name = fields[4].replace('\\040', ' ').replace('\\011', '\t').replace('\\134', '\\')
+                    if Path(name).parent == root:
+                        mounts.add(name)
+    except OSError:
+        pass
+    results = []
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if excluded(entry.name) or entry.is_symlink():
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                with os.scandir(entry.path) as children:
+                    next(children, None)
+                readable = True
+            except OSError:
+                readable = False
+            results.append({'name': entry.name, 'path': entry.path, 'readable': readable,
+                            'mount_detected': entry.path in mounts})
+    return sorted(results, key=lambda row: row['name'])
+
+
+def check_destination(g, destination):
+    from .gateway import cloudpath
+    directory = g.ol.listing(cloudpath(g.prefix, destination), 1)
+    if not isinstance(directory, dict):
+        raise ValueError('无法确认云端目标目录')
+    if not isinstance(directory.get('content'), list) and not (directory.get('content') is None and directory.get('total') == 0):
+        raise ValueError('无法确认云端目标目录')
+
+
+def install(app, auth, mutation):
+    from .gateway import Job
+    router = APIRouter(prefix='/api/migration', dependencies=[Depends(auth)])
+
+    @router.get('/mounts')
+    def mounts(req: Request):
+        return {'directories': mount_status(req.app.state.g.root)}
+
+    @router.post('/plan', dependencies=[Depends(mutation)])
+    def plan(req: Request, data: PlanRequest):
+        g = req.app.state.g
+        result = build_plan(g, data)
+        check_destination(g, data.destination)
+        return result
+
+    @router.post('/submit', dependencies=[Depends(mutation)], status_code=202)
+    def submit(req: Request, data: SubmitRequest):
+        with req.app.state.config_lock:
+            g = req.app.state.g
+            result = build_plan(g, data)
+            if result['revision'] != data.revision:
+                raise HTTPException(409, '文件或网关配置已变化，请重新预览')
+            check_destination(g, data.destination)
+            jobs = [Job(local=r['local'], cloud=r['cloud'], mode=data.mode) for r in result['rows']]
+            return {'ids': g.submit(jobs)}
+
+    app.include_router(router)

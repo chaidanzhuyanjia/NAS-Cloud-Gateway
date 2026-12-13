@@ -248,6 +248,8 @@ def health(): return {'status':'ok'}
 def home(): return HTMLResponse(Path(__file__).with_name('index.html').read_text())
 @app.get('/ui.js',dependencies=[Depends(auth)])
 def script(): return FileResponse(Path(__file__).with_name('ui.js'),media_type='application/javascript')
+@app.get('/migration-ui.js',dependencies=[Depends(auth)])
+def migration_script(): return FileResponse(Path(__file__).with_name('migration-ui.js'),media_type='application/javascript')
 @app.get('/ui.css',dependencies=[Depends(auth)])
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
@@ -328,3 +330,7 @@ async def put_settings(req:Request):
             return {'values':service_settings.public(values),'upload_enabled':new.allow_upload,
                     'media_root':str(new.root),'active_jobs':0}
     return await run_in_threadpool(apply)
+
+
+from .migration_plan import install as install_migration
+install_migration(app, auth, mutation)
