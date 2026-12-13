@@ -133,5 +133,9 @@ def install(app,auth):
             return Response(ET.tostring(root,encoding='utf-8',xml_declaration=True),status_code=207,headers=headers,media_type='application/xml')
         seg=parts(path)
         if len(seg)<2 or seg[0] not in ('local','cloud'): raise HTTPException(405,'请通过 PROPFIND 浏览目录')
-        return await run_in_threadpool(download,req,seg[0],'/'.join(seg[1:]))
+        response=await run_in_threadpool(download,req,seg[0],'/'.join(seg[1:]))
+        if seg[0]=='cloud' and response.status_code==302:
+            # Identifies an authenticated gateway hand-off, not proof of a direct CDN route.
+            response.headers['X-NAS-Cloud-Gateway']='webdav-redirect-v1'
+        return response
     app.include_router(router)

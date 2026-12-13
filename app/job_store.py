@@ -69,6 +69,10 @@ class JobStore:
         with closing(self.db()) as c:
             return c.execute("select count(*) from jobs where state in ('queued','hashing','uploading','verifying')").fetchone()[0]
 
+    def active_upload_count(self):
+        with closing(self.db()) as c:
+            return c.execute("select count(*) from jobs where mode='upload' and state in ('queued','hashing','uploading','verifying')").fetchone()[0]
+
     def rows(self, limit=200, offset=0):
         with closing(self.db()) as c:
             return [dict(r) for r in c.execute('select * from jobs order by updated desc,id desc limit ? offset ?', (limit, offset))]

@@ -114,10 +114,15 @@ class Gateway:
         self.root=Path(root);
         if not parts(cloudprefix): raise ValueError('云端范围不能为空')
         self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock(); self.evidence=Evidence(store.path); self.pan_tokens=Tokens(Path(store.path).with_name('pan115-tokens.json'))
+        self.egress_check=None
+    def upload_enabled(self):
+        return self.allow_upload and (self.egress_check is None or self.egress_check())
+    def require_upload(self):
+        if not self.upload_enabled(): raise ValueError('普通上传未启用：须验证实际公网出口且当前限速规则有效（不超过1 Mbps）')
     def submit(self,jobs):
+        if any(j.mode=='upload' for j in jobs): self.require_upload()
         for j in jobs:
             if j.mode not in ('verify','upload','rapid'): raise ValueError('未知任务')
-            if j.mode=='upload' and not self.allow_upload: raise ValueError('上传未启用：先验证独立 OpenList 实际公网出口限速')
             if j.mode=='rapid': client_from(self)
             p=safe_local(self.root,j.local); fingerprint(p); cp=cloudpath(self.prefix,j.cloud)
             if not parts(j.cloud): raise ValueError('云端文件路径不能为空')
@@ -144,11 +149,13 @@ class Gateway:
                 self.store.update(i,'uploading',0,size,'仅发送哈希及控制请求，不上传文件内容')
                 outcome=run_rapid(self,j.cloud,p,fp,h)
             if j.mode=='upload':
+                self.require_upload()
                 cp,exists=prepare_upload(self.ol,self.prefix,j.cloud,parts,allow_existing=True)
                 if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
                 if exists:
                     outcome='已有目标复核（未上传）'
                 else:
+                    self.require_upload()
                     self.store.update(i,'uploading',0,size)
                     try:
                         rate=int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125
@@ -219,6 +226,8 @@ async def lifespan(app):
     values = service_settings.load(app.state.settings_path)
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('EGRESS_LIMIT_VERIFIED'))
     app.state.g.settings = values
+    from .host_control import upload_policy_ready
+    app.state.g.egress_check = upload_policy_ready
     app.state.traffic = Traffic(Path(db).with_name('traffic.sqlite'))
     app.state.metrics={'local_requests':0,'cloud_candidate':0,'openlist_redirect_or_proxy':0}
     yield
@@ -253,7 +262,7 @@ def migration_script(): return FileResponse(Path(__file__).with_name('migration-
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.allow_upload,'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('EGRESS_LIMIT_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base),'metrics':req.app.state.metrics,'emby_url':g.settings['EMBY_URL'],'openlist_url':g.ol.public}
+    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('EGRESS_LIMIT_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base),'metrics':req.app.state.metrics,'emby_url':g.settings['EMBY_URL'],'openlist_url':g.ol.public}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g
@@ -372,7 +381,7 @@ def account_update(req:Request,b:AccountUpdate):
 @app.get('/api/settings',dependencies=[Depends(auth)])
 def get_settings(req:Request):
     g=req.app.state.g
-    return {'values':service_settings.public(g.settings),'upload_enabled':g.allow_upload,
+    return {'values':service_settings.public(g.settings),'upload_enabled':g.upload_enabled(),
             'media_root':str(g.root),'active_jobs':g.store.active_count()}
 
 @app.put('/api/settings',dependencies=[Depends(auth),Depends(mutation)])
@@ -398,7 +407,7 @@ async def put_settings(req:Request):
             new.prefix=values['CLOUD_PREFIX']
             service_settings.save(req.app.state.settings_path,values)
             req.app.state.g=new
-            return {'values':service_settings.public(values),'upload_enabled':new.allow_upload,
+            return {'values':service_settings.public(values),'upload_enabled':new.upload_enabled(),
                     'media_root':str(new.root),'active_jobs':0}
     return await run_in_threadpool(apply)
 

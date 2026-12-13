@@ -1,12 +1,13 @@
 # PROJECT_STATUS
 
-## 当前有效状态（优先于下方历史记录）
+## 当前有效状态（优先于历史记录）
 
-- 权威开发分支 dev/deployment-diagnostics HEAD；第十一轮基线 7f7135766820070c92f517c99545d2cdcb80a9fd，主分支未修改。
-- 已收尾源码：115独立授权刷新、网页清理计划/实际执行/逐项持久化记录及中断路径核对；宿主机服务stage/configure/register/activate/rollback、已有凭证复用、Unix socket残留恢复、独立Compose overlay；只读WebDAV属性兼容与完整离线浏览器清理确认流程。
-- 本轮重新运行73项基线；最终88/88 Python联合测试、compileall、两个JS语法检查、Chromium桌面和手机离线交互（包含临时文件实际删除）、宿主机服务bundle离线stage成功。远端接口使用模拟；systemctl注册测试使用mock runner，未在实际DSM执行。真实隔离Linux veth创建成功，但内核6.18.64缺HTB（Specified qdisc kind is unknown），吞吐无法测量；本地无Docker/Podman。
-- 客户端：CineNAS远端可见开发HEAD aad3b14a（dev/full-r56-r62-20261101）等，-NASPlayer远端可见v0.27分支HEAD 61b05c95/4a8d6277/fce1513f 等；与已知较新实际开发版本不一致，未确认权威分支。所有三个已连接远程账号下设备均离线；旧分支未修改。File Station官方支持WebDAV远程连接；Audio Station媒体索引、Drive团队文件夹不直接支持远程挂载，保留现有本地原生服务；不得以模拟原生接管为完成。
-- 发布仍未就绪：真实115同账号授权/CID与秒传、真实MoviePilot/Emby/QB、DSM宿主机代理运行和1Mbps吞吐、实际生产清理、File Station实机连接、客户端权威源码接入及正式Docker构建。主网关保持只读、原上传开关不变；不部署、不接Immich、不改既有服务、不使用GitHub Actions。下轮只处理实机/客户端阻塞及发布，不再扩展外围功能。
+- 权威分支 dev/deployment-diagnostics，HEAD；第十二轮基于 ba730f3f89dc890f2a6873bf84104dc56f0cce25，main 不修改。
+- 已完成前三项既有源码：独立受限清理代理及逐项记录/恢复/空间观测；宿主机限速代理安装/注册/启停/回滚；115专用令牌刷新（不复用 OpenList 的轮换刷新令牌）。本轮修复普通上传仅依赖静态标志的发布缺陷：网页准入、排队任务执行及发送前均要求部署已核验且当前代理归属有效、速率不超过1000kbps；有普通上传排队/运行时网页不能改变规则。此门控不代替实际WAN吞吐实测，也不能约束root从外部修改tc。
+- WebDAV 云端 GET/HEAD 302 增加 X-NAS-Cloud-Gateway: webdav-redirect-v1，普通本地读取不加。已恢复两个客户端真正权威分支：CineNAS dev/full-r56-r62-20261101 基线 aad3b14a（R136），本轮实际修改客户端，提交 21b38872b14ba93113e6b63b3b4d49cc4ee76803；/dav/默认443/80、现有字节流受限HTTPS跳转、不转发凭证、Range及强ETag恢复身份检查。独立JVM跳转策略检查通过，Android全量构建/真机未运行。-NASPlayer feat/dsd-range-input-20261021 当前 fb2abace6d9e922dae650076572ef7dbd2074b58（12月11日已构建状态）；AGENTS明确禁止恢复WebDAV等退役来源，Audio Station唯一在线曲库。未擅自改成新云端曲库或模拟Audio Station。
+- 数据兼容：用初始版本真实SQLite表结构和旧settings夹具实际启动最新应用，保留既有成功记录、配置/token及媒体；中断任务不重传；旧任务无新证据不能清理；账号修改重启保留。基线88/88，当前91/91 Python联合测试、compileall、Node检查、离线Chromium桌面/移动含临时清理通过。Python3.13.5、固定依赖版本与requirements一致；Dockerfile的Python3.12容器尚未构建。所有新增/修改后端和测试blob与本地测试文件核对。
+- 阻塞：开发设备所有三个远程账号均离线，现有隔离环境无Docker/Podman/BuildKit，先前HTB内核测试失败。真实115、MoviePilot/Emby/QB、宿主机代理/限速、生产清理、File Station实机连接、Android实际播放、iOS及原生Audio Station/Drive云端索引方案均未验收。原生索引不支持File Station远程挂载，不能把模拟接管当完成。音乐App需保留原Audio Station架构或经用户明确同意采用非废弃的新接入方案；本轮未改其源码。
+- 现有NAS容器未升级，未执行生产清理、未改现有服务、不接Immich、不使用GitHub Actions。全量发布条件未达到；下轮优先既定开发环境实际构建与真实服务联调，不重复外围开发。
 
 ## 历史记录
 

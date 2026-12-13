@@ -130,3 +130,6 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 ## 原生套件和客户端边界
 
 WebDAV PROPFIND 支持明确属性、allprop/propname、未知属性404、文件长度、类型、修改时间及可用ETag，保留只读、Range和云端跳转。File Station 官方支持 WebDAV HTTPS Remote Connection：https://kb.synology.com/index.php/en-us/DSM/help/FileStation/connect?version=7 ，尚需真实File Station连接与跳转测试。DSM媒体索引禁止File Station远程挂载作为索引目录：https://kb.synology.com/index.php/en-nz/DSM/help/DSM/AdminCenter/application_mediaindexservice_general?version=7 ；Drive团队文件夹也不支持远程挂载：https://kb.synology.com/en-me/PAS/help/SynologyDrive/drive_admin_console 。保留Audio Station和Drive本地原生能力，不能宣称透过远程挂载实现透明云端索引/同步。两个自研客户端已有WebDAV能力，但当前远端分支陈旧、开发设备离线，未改客户端源码。
+
+### CineNAS 和升级兼容
+CineNAS 的权威开发分支已接入 /dav/ 标准端口和带 X-NAS-Cloud-Gateway: webdav-redirect-v1 的云端302；客户端新建无凭证GET、保留Range、限定HTTPS跳数、强ETag与资源身份复核。CineNAS提交21b38872b14ba93113e6b63b3b4d49cc4ee76803，独立JVM策略测试通过，尚未Android构建及电视播放。音乐App现行唯一Audio Station架构不得恢复退役WebDAV。普通上传保留部署核验标志，另外要求live代理有效规则≤1000kbps，队列执行和发送前检查；有普通上传活动时禁止网页修改规则。这不是对真实链路吞吐或外部root操作的保证。旧版SQLite及settings兼容测试通过；生产数据未改动。
