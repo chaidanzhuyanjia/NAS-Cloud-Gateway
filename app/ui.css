@@ -8,3 +8,58 @@
 :focus-visible{outline:2px solid #3275b3;outline-offset:3px}button[aria-pressed="true"],#saveSettings,#saveAccount,#submitPlan{background:#245c8d;border-color:#245c8d;color:white}button[aria-pressed="true"]:hover,#saveSettings:hover,#saveAccount:hover,#submitPlan:hover{background:#194a74}.fieldHint{grid-column:1/-1;margin:0;color:#60778a;font-size:13px}#entries[aria-busy="true"]{opacity:.5}#path{font-weight:600;overflow-wrap:anywhere}td button{margin:2px 3px 2px 0;padding:6px 9px;font-size:13px}#cleanup label{display:block;margin-top:12px;color:#435d72;font-size:14px}#notice:not(:empty){overflow-wrap:anywhere}.panel h3{margin:18px 0 8px;font-size:16px}@media(max-width:720px){nav{display:flex;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}nav button{white-space:nowrap;flex-shrink:0}#entries td:last-child{min-width:100px}#files .toolbar #path{width:100%;order:3}.settingsFields .fieldHint{margin-bottom:8px}.selectionRow{flex-wrap:wrap}dl{grid-template-columns:minmax(0,1fr);gap:3px}dt{margin-top:8px;font-weight:600}dd{padding-bottom:6px;border-bottom:1px solid #e4ebf2}}
 
 #cleanupConfirm label{display:flex;align-items:flex-start;gap:8px}#cleanupConfirm input[type=checkbox]{width:auto;margin:4px 0 0}#cleanupRecord{width:100%}
+
+/* Mobile-first file manager: exact paths are disclosure content, never the default row. */
+[hidden]{display:none!important}
+:root{background:#f4f6f9;color:#192a3b;line-height:1.4}
+main{max-width:1120px}aside strong{font-size:17px}aside small{font-size:12px}
+.panel{border-radius:14px;box-shadow:0 1px 3px #20395008}
+.filePanel{padding:16px}.fileSwitch{gap:7px}
+#path{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:100%}
+.searchLabel{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#fileSearch{margin:12px 0;font-size:16px}
+.fileTable,#jobrows,#planRows{width:100%}
+.fileTable, #jobs table{table-layout:fixed}
+.fileTable th:last-child{width:94px}
+.fileTable td{vertical-align:top}
+.nameBlock{min-width:0;max-width:100%}
+.fileTitle,.folderName{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;text-align:left;font-weight:600;font-size:14px;line-height:1.35;max-height:2.7em}
+.folderName{padding:0;border:0;background:none;color:#175c99;max-width:100%;border-radius:0}
+.fileMeta{display:block;font-size:12px;color:#68798a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pathDetail,.rowMore{font-size:11px;color:#62758a;margin-top:5px}
+.pathDetail summary,.rowMore summary{font-weight:400;color:#32658c}
+.pathDetail div{margin-top:6px;overflow-wrap:anywhere;white-space:pre-wrap;font-size:12px}
+.fileActions,.jobActions{vertical-align:top}
+.fileActions button,.jobActions button{font-size:12px;padding:7px 8px;margin:3px 0;max-width:100%}
+.selectionDock{position:sticky;bottom:0;background:#f4f6f9ed;padding:10px 0 max(10px,env(safe-area-inset-bottom))}
+#viewMigration{background:#1766a6;color:#fff;width:100%;display:flex;justify-content:space-between;align-items:center;padding:13px 16px;border:0;border-radius:12px}
+#viewMigration span{font-weight:500;font-size:13px}
+.stepHead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#sourceSummary{color:#1766a6;font-size:13px;font-weight:600}
+#sourceDetails>summary,#planDetails>summary,.advancedSettings>summary{font-size:13px;color:#32658c;padding:10px 0}
+.selectionList{max-height:180px;overflow:auto}
+.selectionRow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start}
+.selectionRow button{font-size:12px;padding:6px}
+.destinationName{margin:8px 0;color:#435d72;font-size:14px}
+#planMode{width:100%;margin:8px 0;font-size:16px}
+.transferActions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+#planSummary{font-size:14px;font-weight:600;margin:12px 0}
+.previewList{max-height:320px;overflow:auto}
+.previewList th:last-child{width:75px}
+#jobs .panel:last-child table th:last-child{width:36%}
+#jobs progress{display:block;margin-top:8px;max-width:90%}
+#jobSummary{font-size:13px;color:#52697e}
+.quiet{color:#67798b;background:transparent}
+@media(max-width:720px){
+ aside{padding:13px 14px 9px}aside strong{font-size:17px}nav{gap:5px;margin:10px 0 0}
+ nav button{font-size:12px;padding:8px 10px}
+ main{padding:12px}header{margin-bottom:12px}h1{font-size:21px}h2{font-size:17px}
+ .panel{padding:14px;margin-bottom:12px}button,select{min-height:38px}
+ .toolbar{gap:7px}#entries td:last-child{min-width:0}
+ .folderName{min-height:0}.fileTable th:last-child{width:82px}
+ .fileActions button,.jobActions button{min-height:34px}
+ #files .toolbar #path{order:3;width:100%}
+ .selectionRow{display:grid}.selectionList{max-height:156px}
+ .transferActions button{font-size:14px}.migrationStep{padding:12px 0}
+ .fileTitle,.folderName{font-size:14px}
+}

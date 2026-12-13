@@ -53,8 +53,8 @@ def main():
                 page.get_by_role('button',name='▸ TV',exact=True).click(); expect(page.locator('#entries')).to_contain_text('a.mkv')
                 page.get_by_role('button',name='选择迁移',exact=True).click(); expect(page.locator('#migrationCount')).to_have_text('已选 1 项')
                 page.locator('#cloud').click(); expect(page.locator('#path')).to_have_text('/'); page.get_by_role('button',name='▸ TV',exact=True).click(); expect(page.locator('#path')).to_have_text('/TV')
-                page.locator('#chooseDestination').click(); expect(page.locator('#selectedDestination')).to_have_text('/TV')
-                page.locator('#previewPlan').click(); expect(page.locator('#planRows')).to_contain_text('/115/TV/a.mkv')
+                page.locator('#chooseDestination').click(); expect(page.locator('#selectedDestination')).to_contain_text('TV'); expect(page.locator('#planMode')).to_have_value('verify'); expect(page.locator('#planMode option[value=rapid]')).to_be_disabled()
+                page.locator('#previewPlan').click(); expect(page.locator('#planSummary')).to_contain_text('1 个文件'); page.locator('#planDetails summary').first.click(); expect(page.locator('#planRows')).to_contain_text('a.mkv')
                 page.locator('#submitPlan').click(); expect(page.locator('#jobrows')).to_contain_text('核验通过',timeout=10000)
                 page.get_by_role('button',name='清理证据',exact=True).click(); expect(page.locator('#migrationEvidence')).to_contain_text('重新查询一致')
                 page.locator('#runReview').click(); expect(page.locator('#reviewResult')).to_contain_text('STRM/a.strm'); expect(page.locator('#reviewResult')).to_contain_text('未执行清理')
@@ -74,7 +74,7 @@ def main():
                 page.locator('nav button[data-tab="status"]').click(); expect(page.locator('#davAddress')).to_have_count(0); expect(page.locator('#statusrows')).to_contain_text('1000 kbps')
                 page.locator('#checkMounts').click(); expect(page.locator('#mountRows')).to_contain_text('STRM')
                 page.locator('nav button[data-tab="settings"]').click(); expect(page.locator('#accountUsername')).to_have_value('admin'); expect(page.locator('#cfg_UPLOAD_RATE_KBPS')).to_have_value('1000')
-                page.locator('#cfg_UPLOAD_RATE_KBPS').fill('800'); page.locator('#cfg_STRM_SCAN_DIR').fill('STRM2'); page.locator('#saveSettings').click(); expect(page.locator('#notice')).to_have_text('配置已保存并生效')
+                page.locator('.advancedSettings summary').click(); page.locator('#cfg_UPLOAD_RATE_KBPS').fill('800'); page.locator('#cfg_STRM_SCAN_DIR').fill('STRM2'); page.locator('#saveSettings').click(); expect(page.locator('#notice')).to_have_text('配置已保存并生效')
                 page.locator('#testSettings').click(); expect(page.locator('#settingsResult')).to_contain_text('目录 API 可用')
                 page.locator('#accountUsername').fill('mine'); page.locator('#accountPassword').fill('7'); page.locator('#saveAccount').click(); expect(page.locator('#notice')).to_contain_text('账号已保存'); assert not errors, errors
                 ctx.close(); mobile=browser.new_context(http_credentials={'username':'mine','password':'7'},viewport={'width':390,'height':844},is_mobile=True,has_touch=True); m=mobile.new_page(); m.on('pageerror',lambda e:errors.append(str(e))); load_ui(m,client,('mine','7')); expect(m.locator('#entries')).to_contain_text('TV'); m.locator('nav button[data-tab="settings"]').click(); expect(m.locator('#accountUsername')).to_have_value('mine'); expect(m.locator('#cfg_UPLOAD_RATE_KBPS')).to_have_value('800'); expect(m.locator('#cfg_STRM_SCAN_DIR')).to_have_value('STRM2'); assert m.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'mobile page horizontal overflow'; assert not errors, errors
