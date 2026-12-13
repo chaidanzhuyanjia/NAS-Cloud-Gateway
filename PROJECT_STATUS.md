@@ -1,5 +1,7 @@
 # PROJECT_STATUS
 
+- 最新验证：修枪小罗既有验收目录，Python 3.12.2实际checkout fdca8d2109481c2b3ec3f222a01f9d30aea8b7fb；直连8/8、旧授权导入1/1、原生115 5/5、迁移计划6/6，共20/20；compileall和两份JS语法检查均退出0。真实115、OSS网络、DSM Compose和实际生产清理未执行。仅一次性导入容器临时授予DAC_OVERRIDE/CHOWN以跨旧UID读取并恢复新数据UID，运行网关仍cap_drop ALL。旧OpenList兼容测试/退役宿主机限速工具未全量清理和验证，不作为新运行路径。用户自行部署；不启动旧容器，不改MoviePilot/Emby。
+
 ## 最新：115授权所有权移交
 
 - 基线 522d50c6bc5667b5243c154d7b7769fbe4371363；权威分支 dev/deployment-diagnostics，main不改。用户自行部署，原OpenList授权一次性迁移后停用并删除旧实例；运行时只允许115直连。保留队列、登录、原路径及清理保护。一次性导入器只读旧SQLite配置、落盘授权并进行账户/目录检查，不回显令牌；不允许旧实例与新工具同时刷新。旧OpenList设置与UI/运行分支及独立Compose叠加服务退役；历史兼容测试/工具可能仍有旧引用，需后续回归。当前修改未执行开发机测试、真实授权、Docker构建或生产部署；先执行README指令并验证，不自动删除源影视或旧服务数据。

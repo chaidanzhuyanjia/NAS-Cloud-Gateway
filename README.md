@@ -8,16 +8,17 @@
 
 ```sh
 cd /volume1/docker/nas-cloud-gateway
-git pull --ff-only origin dev/deployment-diagnostics
+git checkout dev/deployment-diagnostics
+git -c http.version=HTTP/1.1 pull --ff-only origin dev/deployment-diagnostics
 docker compose -f compose.yaml build gateway
 docker compose -f compose.yaml stop gateway
 docker stop nas115-migration-openlist
-docker compose -f compose.yaml run --rm --no-deps --user 0:0 -v /volume1/docker/openlist/data:/legacy:ro gateway python -m app.import_legacy115
+docker compose -f compose.yaml run --rm --no-deps --user 0:0 --cap-add DAC_OVERRIDE --cap-add CHOWN -v /volume1/docker/openlist/data:/legacy:ro gateway python -m app.import_legacy115
 docker compose -f compose.yaml up -d --no-deps gateway
-curl -fsS http://127.0.0.1:8188/health
+docker compose -f compose.yaml exec -T gateway python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8188/health').read().decode())"
 ```
 
-导入器只读读取停止后的旧SQLite挂载配置，按当前逻辑前缀选择唯一115 Open挂载，保存令牌和CID到/data/service-settings.json，凭证不打印，检查真实账户和目录。只要开始导入，旧容器不得重新启动，否则轮换令牌可能冲突。若失败，不删除旧容器或数据，不继续部署后续步骤；查看简短错误并修复。若Docker Compose老版本使用docker-compose。请核对当前NAS的实际绑定端口和原有媒体挂载覆盖文件，不覆盖.env或data。
+导入器只读读取停止后的旧SQLite挂载配置，按当前逻辑前缀选择唯一115 Open挂载，保存令牌和CID到/data/service-settings.json，凭证不打印，检查真实账户和目录并验证刷新所有权。只要开始导入，旧容器不得重新启动，否则轮换令牌可能冲突。若失败，不删除旧容器或数据，不继续部署后续步骤；查看简短错误并修复。若Docker Compose老版本使用docker-compose。请核对当前NAS的实际绑定端口和原有媒体挂载覆盖文件，不覆盖.env或data。
 
 网页确认115根目录及真实文件后，执行 `docker rm nas115-migration-openlist`。旧数据目录只在确认独占刷新、真实秒传/上传以及所有其他应用均无依赖后按用户选择删除；不要删除挂载目录/volume1/CloudNAS/mount/115或媒体目录。此前旧的OpenList环境字段不再被读取，导入后旧设置字段从持久配置移除。旧compose叠加服务不再使用，不能使用 --remove-orphans 清理不相关容器。
 
