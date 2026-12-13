@@ -56,3 +56,15 @@ class MigrationEgressTests(unittest.TestCase):
         with patch('app.host_control.call_agent',return_value={**status,'scope':'migration','endpoint':ENDPOINT,'worker_ip':'172.30.0.2'}),patch('app.host_control.socket.getaddrinfo',return_value=[(0,0,0,'',('172.30.0.3',5244))]):
             self.assertFalse(upload_policy_ready('http://host.docker.internal:5244'))
             self.assertFalse(upload_policy_ready(ENDPOINT))
+
+    def test_setns_child_refuses_current_namespace(self):
+        import os
+        import subprocess
+        import sys
+        from tools.migration_egress import SETNS_TC_CHILD
+        fd=os.open('/proc/self/ns/net',os.O_RDONLY)
+        try:
+            result=subprocess.run([sys.executable,'-I','-c',SETNS_TC_CHILD,str(fd),'qdisc','show','dev','eth0'],pass_fds=(fd,),capture_output=True,text=True,timeout=15)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('refusing host network namespace',result.stderr)
+        finally:os.close(fd)

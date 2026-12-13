@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from .host_egress_agent import Controller
 from .egress_limit import HANDLE, execute
@@ -39,6 +40,33 @@ def inspect_worker(runner=execute):
     return ident,pid,str(address)
 
 
+# Run setns only in a disposable child; the privileged service stays in the
+# original namespace even if tc fails or the operation times out.
+SETNS_TC_CHILD = r"""
+import ctypes
+import os
+import sys
+fd = int(sys.argv[1])
+args = sys.argv[2:]
+if 'dev' not in args or args[args.index('dev')+1] != 'eth0':
+    raise SystemExit('invalid migration interface')
+target = os.fstat(fd)
+original = os.stat('/proc/self/ns/net')
+identity = lambda st: (st.st_dev, st.st_ino)
+if identity(target) == identity(original):
+    raise SystemExit('refusing host network namespace')
+libc = ctypes.CDLL(None, use_errno=True)
+libc.setns.argtypes = [ctypes.c_int, ctypes.c_int]
+libc.setns.restype = ctypes.c_int
+if libc.setns(fd, 0x40000000) != 0:
+    raise OSError(ctypes.get_errno(), 'setns failed')
+if identity(os.stat('/proc/self/ns/net')) != identity(target):
+    raise SystemExit('network namespace mismatch')
+os.close(fd)
+os.execv('/sbin/tc', ['/sbin/tc'] + args)
+"""
+
+
 @contextmanager
 def worker_namespace(worker):
     ident,pid,address=worker
@@ -50,7 +78,7 @@ def worker_namespace(worker):
         def run(args):
             if not args or args[0]!='tc' or 'dev' not in args or args[args.index('dev')+1]!='eth0':
                 raise ValueError('只允许迁移实例eth0队列操作')
-            return subprocess.run(['nsenter','--net=/proc/self/fd/'+str(fd),'--','/sbin/tc']+args[1:],
+            return subprocess.run([sys.executable,'-I','-c',SETNS_TC_CHILD,str(fd)]+args[1:],
                 pass_fds=(fd,),check=True,capture_output=True,text=True,timeout=15).stdout
         yield run,(st.st_dev,st.st_ino)
     finally: os.close(fd)
