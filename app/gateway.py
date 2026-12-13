@@ -3,6 +3,7 @@ import os, re, time, json, sqlite3, hashlib, secrets, stat, threading, posixpath
 from pathlib import Path, PurePosixPath
 from copy import copy
 from . import settings as service_settings
+from .job_store import JobStore, MAX_BATCH
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
@@ -93,32 +94,13 @@ class OpenList:
             r=c.put(self.base+'/api/fs/put',headers=headers,content=chunks()); r.raise_for_status(); j=r.json()
         if j.get('code')!=200: raise ValueError('OpenList 上传未成功')
 
-class JobStore:
-    def __init__(self,path):
-        self.path=str(path); Path(path).parent.mkdir(parents=True,exist_ok=True)
-        with closing(self.db()) as c:
-            c.execute('create table if not exists jobs(id text primary key, local text, cloud text, mode text, state text, done integer, total integer, detail text, updated real)')
-            c.execute("update jobs set state='interrupted',detail='服务重启，需重新核验' where state in ('queued','hashing','uploading','verifying')")
-    def db(self):
-        c=sqlite3.connect(self.path,timeout=15,isolation_level=None); c.row_factory=sqlite3.Row; return c
-    def add(self,local,cloud,mode):
-        ident=secrets.token_hex(12)
-        with closing(self.db()) as c: c.execute('insert into jobs values(?,?,?,?,?,?,?,?,?)',(ident,local,cloud,mode,'queued',0,0,'',time.time()))
-        return ident
-    def update(self,id,state,done=0,total=0,detail=''):
-        with closing(self.db()) as c: c.execute('update jobs set state=?,done=?,total=?,detail=?,updated=? where id=?',(state,done,total,detail,time.time(),id))
-    def active_count(self):
-        with closing(self.db()) as c: return c.execute("select count(*) from jobs where state in ('queued','hashing','uploading','verifying')").fetchone()[0]
-    def rows(self):
-        with closing(self.db()) as c: return [dict(r) for r in c.execute('select * from jobs order by updated desc limit 200')]
-
 class Job(BaseModel):
     local: str = Field(max_length=2048)
     cloud: str = Field(max_length=2048)
     mode: str='verify'
 
 class Batch(BaseModel):
-    jobs: list[Job] = Field(min_length=1,max_length=100)
+    jobs: list[Job] = Field(min_length=1,max_length=MAX_BATCH)
 
 class Gateway:
     def __init__(self,root,cloudprefix,ol,store,allow_upload=False):
@@ -131,14 +113,15 @@ class Gateway:
             if j.mode=='upload' and not self.allow_upload: raise ValueError('上传未启用：先验证独立 OpenList 实际公网出口限速')
             p=safe_local(self.root,j.local); fingerprint(p); cp=cloudpath(self.prefix,j.cloud)
             if not parts(j.cloud): raise ValueError('云端文件路径不能为空')
-        ids=[]
+        normalized=[Job(local='/'.join(parts(j.local)),cloud='/'.join(parts(j.cloud)),mode=j.mode) for j in jobs]
         with self.lock:
-            active=self.store.active_count()
-            if active+len(jobs)>100: raise ValueError('任务队列已满')
-            for j in jobs:
-                i=self.store.add(j.local,j.cloud,j.mode); ids.append(i); self.pool.submit(self.run,i,j)
+            ids=self.store.add_many((j.local,j.cloud,j.mode) for j in normalized)
+            for i,j in zip(ids,normalized):
+                self.pool.submit(self.run,i,j)
         return ids
     def run(self,i,j):
+        if not self.store.claim(i):
+            return
         try:
             p=safe_local(self.root,j.local); fp=fingerprint(p); size=fp[2]; cp=cloudpath(self.prefix,j.cloud)
             last=[0.0]
@@ -275,6 +258,14 @@ def create(req:Request,b:Batch):
         return {'ids':req.app.state.g.submit(b.jobs)}
 @app.get('/api/jobs',dependencies=[Depends(auth)])
 def jobs(req:Request): return req.app.state.g.store.rows()
+@app.get('/api/jobs/page',dependencies=[Depends(auth)])
+def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
+    return req.app.state.g.store.page(limit,offset,state)
+@app.post('/api/jobs/{ident}/cancel',dependencies=[Depends(auth),Depends(mutation)])
+def cancel_job(req:Request,ident:str):
+    if not req.app.state.g.store.cancel(ident):
+        raise HTTPException(409,'任务不存在或已开始处理，不能取消排队')
+    return {'cancelled':True}
 @app.get('/api/cleanup-preview',dependencies=[Depends(auth)])
 def preview(req:Request,path:str):
     g=req.app.state.g; p=safe_local(g.root,path); fp=fingerprint(p); st=p.stat()

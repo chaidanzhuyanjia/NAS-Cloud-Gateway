@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-MAX_JOBS = 100  # Existing Gateway queue capacity.
+from .job_store import MAX_BATCH as MAX_JOBS
 SYSTEM_NAMES = {'@eadir', '#recycle', '@tmp', '.snapshot'}
 
 
@@ -76,7 +76,7 @@ def build_plan(g, data):
             if cloud in targets:
                 raise ValueError('多个源文件对应同一目标，请调整选择或目标目录')
             if len(rows) >= MAX_JOBS:
-                raise ValueError('现有队列每批最多100个文件，请分批选择；没有提交任何任务')
+                raise ValueError(f'每批最多{MAX_JOBS}个文件，请分批选择；没有提交任何任务')
             fp = fingerprint(path)
             seen[local] = cloud
             targets[cloud] = local

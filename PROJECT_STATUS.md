@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-- 项目：NAS Cloud Gateway；仓库 https://github.com/chaidanzhuyanjia/NAS-Cloud-Gateway 。已确认原始权威分支 `main`，开发分支 `dev/deployment-diagnostics`，本轮基于 `0fd1d2576f9f33715a858b6a7e47b29c116d50a4`。本轮代码以开发分支 HEAD 为准，未合并 main。
+- 项目：NAS Cloud Gateway；仓库 https://github.com/chaidanzhuyanjia/NAS-Cloud-Gateway 。已确认原始权威分支 `main`，开发分支 `dev/deployment-diagnostics`，本轮基于 `4b5c997b55733a678f01206aff8b043df3c302af`。本轮代码以开发分支 HEAD 为准，未合并 main。
 - 开发环境：隔离 Linux/Python（FastAPI 0.128.2、httpx 0.28.1、uvicorn 0.48.0），部署目标 Volume1 Docker Compose，`/volume1/docker/nas-cloud-gateway`。不使用 GitHub Actions。
 - 现场：用户截图确认 OpenList 容器启动、5244 已监听，数据目录 `/volume1/docker/openlist/data`；115 开放平台授权和实际直连未确认。OpenList DSM 套件图标已由用户确认解决，不再作为开发阻塞。用户截图确认 NAS Cloud Gateway 在 DS920+ 的 Volume1 成功构建 Docker 镜像，容器与 Uvicorn 已启动；用户截图确认升级后 /health HTTP 200，响应正文未显示；尚需核验实际目录权限、管理后台访问和云端连接。保留 Emby 8099、MoviePilot、Immich 和其他容器。
 - 已完成：原有 Basic 认证、路径校验、Range、OpenList 直链规则、批量任务、SHA-1、同名上传阻止、任务中断处理、清理预检；本轮新增云端连接和路由诊断、STRM 完整路径匹配（仅明确路径式映射）、限量同 inode 扫描、对应中文管理界面及配置文档。
@@ -18,3 +18,6 @@
 - 第六轮：新增可视化迁移来源与目标选择、目录递归预览（保留层级）、冲突与过期预览检查、明确提交至原任务队列，以及容器实际挂载和目录列出权限诊断。现有100文件队列容量不变；未新增自动删除、自动云端子目录创建或放开上传。本轮在隔离 Linux 中使用原始源码 ZIP 的 gateway.py（Git blob cded5f91e90725d19342bd513aa09fc228773407）及新模块运行12项测试通过（原始6项、新增6项）；新独立 JS 通过 Node 语法检查，新增模块、测试及 JS 的 Git blob 与实测文件 SHA 一致。未运行最新分支全量回归或浏览器交互测试，未升级群晖。下一步在群晖升级后完成实际挂载、HTTPS入口、115连接及核验任务测试；再开发大批量持久化队列、自动创建目标目录、真实出口限速与完整清理证据链。
 
 - 第六轮补充：云端文件列表增加直链诊断按钮，展示真实候选域名、协议、额外请求头需求及阻塞原因；不自动授权域名，不回显签名或 Cookie，支持空云端目录。隔离 Linux 在初始网关代码（仅将 OpenList.link 更新为与最新分支相同的 metadata 参数签名）与两组新增模块上运行16项测试全部通过（本轮新增10项，原始6项）；新路由诊断模块及测试 Git SHA 与本地一致。仍未验证最新完整分支或真实115/浏览器。
+
+- 发布策略（用户明确要求）：全量开发完成并完成发布前回归后再统一部署；现有群晖容器保持不变，不再逐轮要求用户执行 git pull 或重建。全量范围包括可视化配置/迁移、云端目录创建及秒传、真实流量与出口限速、安全清理、DSM入口、原生套件及自研播放器适配。需要真实环境才能验证的项目明确标记待最终部署验收，不能提前声称通过。
+- 第七轮：新增 SQLite 事务化批量入队、重复目标拦截、任务分页及筛选、取消排队、重启中断保护；每批容量5000、活动队列10000，保留原任务表结构，未自动重试上传。独立队列模块6/6本地 unittest 通过（包含1200文件批量和并发重复目标），测试模块 import 路径为仓库内适配；未运行集成后的全分支测试、浏览器测试、Docker 构建或群晖升级。本轮仅开发及源码同步。下一步在开发环境继续完成云端目录创建、迁移恢复、流量/限速、清理证据链及服务适配后统一验收。

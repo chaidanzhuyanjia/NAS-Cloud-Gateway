@@ -46,7 +46,9 @@ class PlanTests(unittest.TestCase):
 
     def test_queue_capacity_no_truncation(self):
         for i in range(100): (self.root/'TV'/'Show'/str(i)).touch()
-        with self.assertRaisesRegex(ValueError, '100'): self.plan(['TV/Show'])
+        from unittest.mock import patch
+        with patch('app.migration_plan.MAX_JOBS',100):
+            with self.assertRaisesRegex(ValueError, '100'): self.plan(['TV/Show'])
 
     def test_mount_readability(self):
         self.assertEqual(mount_status(self.root)[0]['name'], 'TV')
