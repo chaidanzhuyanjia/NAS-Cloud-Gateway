@@ -57,5 +57,9 @@ def install(app, auth):
     @router.get('')
     def status(req: Request):
         g = req.app.state.g
+        if getattr(g.ol,'direct',False) is True:
+            from .direct115 import rate_bytes
+            rate=rate_bytes(g.settings['UPLOAD_RATE_KBPS'])
+            return {'available':g.ol.ready(),'active':g.upload_enabled(),'scope':'115-direct','rate_kib':round(rate/1024,2),'rate_kbps':round(rate*8/1000,2),'driver':'115 Open API → OSS','detail':'直连文件载荷限速；实际公网速率须实测'}
         return read_policy(g.ol, g.prefix)
     app.include_router(router)

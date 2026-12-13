@@ -15,12 +15,21 @@ class Native115:
             raise ValueError('请配置115开放平台 Access Token 和对应根目录 CID')
         self.token, self.cid, self.transport = token, root_cid, transport
         self.tokens, self.refresh = tokens, refresh
+        self.bound_uid=None; self.checked_token=None
 
     def request(self, method, path, **kwargs):
         token = self.tokens.access(self.token,self.refresh,transport=self.transport) if self.tokens else self.token
         def send(t):
             with httpx.Client(transport=self.transport, timeout=30, follow_redirects=False, trust_env=False) as c:
-                r = c.request(method, API+path, headers={'Authorization':'Bearer '+t}, **kwargs)
+                headers={'Authorization':'Bearer '+t}
+                if self.bound_uid and self.checked_token!=t:
+                    check=c.get(API+'/open/user/info',headers=headers)
+                    if check.status_code==401:return None,True
+                    check.raise_for_status(); identity=check.json()
+                    if identity.get('state') is not True or str((identity.get('data') or {}).get('user_id',''))!=self.bound_uid:
+                        raise ValueError('115令牌账户身份变化，已停止操作')
+                    self.checked_token=t
+                r = c.request(method, API+path, headers=headers, **kwargs)
                 if r.status_code == 401: return None, True
                 r.raise_for_status(); d = r.json()
             code = str(d.get('code','')) if isinstance(d,dict) else ''
@@ -34,6 +43,20 @@ class Native115:
         if rejected or not isinstance(d, dict) or d.get('state') is not True:
             raise ValueError('115开放平台请求失败或授权已失效')
         return d
+
+    def list_page(self,cid,offset):
+        d=self.request('GET','/open/ufile/files',params={'cid':cid,'offset':offset,'limit':100,'cur':1,'show_dir':1,'o':'file_name','asc':1})
+        total,rows=d.get('count'),d.get('data')
+        if type(total) is not int or total<0 or str(d.get('cid'))!=cid or not isinstance(rows,list) or len(rows)!=min(100,max(0,total-offset)):
+            raise ValueError('115目录分页响应不完整')
+        names=set();ids=set()
+        for x in rows:
+            name=x.get('fn') if isinstance(x,dict) else None
+            fid=str(x.get('fid','')) if isinstance(x,dict) else ''
+            if not isinstance(name,str) or not name or '/' in name or name in names or not fid.isdecimal() or fid in ids or str(x.get('pid'))!=cid or str(x.get('fc')) not in ('0','1'):
+                raise ValueError('115目录条目异常')
+            names.add(name);ids.add(fid)
+        return total,rows
 
     def entries(self, cid):
         rows, expected, ids = {}, None, set()
@@ -59,7 +82,7 @@ class Native115:
         cid=self.cid
         for part in segments:
             x=self.entries(cid).get(part)
-            if not x or str(x.get('fc'))!='0': raise ValueError('115目标目录不存在，请先在OpenList创建')
+            if not x or str(x.get('fc'))!='0': raise ValueError('115目标目录不存在，请先创建')
             cid=str(x['fid'])
         return cid
 
@@ -69,7 +92,7 @@ class Native115:
         if not seg: raise ValueError('请选择云端文件')
         return self.entries(self.parent(seg[:-1])).get(seg[-1])
 
-    def rapid(self, cid, name, p, fp, digest):
+    def initialize(self, cid, name, p, fp, digest):
         from .gateway import fingerprint
         if fingerprint(p)!=fp or fp[2]<=0 or not SHA.fullmatch(digest): raise ValueError('本地文件状态或哈希异常')
         with p.open('rb') as f:
@@ -94,13 +117,15 @@ class Native115:
                     h.update(b); remaining-=len(b)
                 form.update(sign_key=key,sign_val=h.hexdigest().upper()); d=init()
         if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
-        if d.get('status')==2: return 'rapid_hit'
-        if d.get('status')==1: return 'rapid_miss'
-        raise ValueError('115秒传状态未确认，不重传')
+        if d.get('status') not in (1,2): raise ValueError('115上传状态未确认，不重传')
+        return d
+
+    def rapid(self,cid,name,p,fp,digest):
+        return 'rapid_hit' if self.initialize(cid,name,p,fp,digest)['status']==2 else 'rapid_miss'
 
 
 def native_matches(row, size, digest):
-    return bool(row and str(row.get('fc'))=='1' and str(row.get('fta'))=='1' and str(row.get('fs'))==str(size) and isinstance(row.get('sha1'),str) and row['sha1'].lower()==digest.lower())
+    return bool(row and str(row.get('fc'))=='1' and str(row.get('aid','1'))=='1' and str(row.get('fta'))=='1' and str(row.get('fs'))==str(size) and isinstance(row.get('sha1'),str) and row['sha1'].lower()==digest.lower())
 
 
 def client_from(g):
@@ -111,6 +136,8 @@ def client_from(g):
 def run_rapid(g, relative, p, fp, digest):
     from .gateway import parts, cloudpath, remote_sha1
     from .cloud_ops import directory_entries
+    if getattr(g.ol,'direct',False) is True:
+        return g.ol.rapid_only(cloudpath(g.prefix,relative),p,fp,digest)
     seg=parts(relative); native=client_from(g)
     cid=native.parent(seg[:-1]); name=seg[-1]
     cp=cloudpath(g.prefix,relative); parent=cp.rsplit('/',1)[0]

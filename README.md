@@ -30,3 +30,6 @@ DSM 3.8.15 兼容更新：独立OpenList新数据卷按实际镜像UID/GID 1001:
 
 ## 最终限速方案（覆盖前述历史方案）
 唯一OpenList沿用原5244、原数据目录和授权。仅使用其原生最大服务器上传速度120 KiB/s；4MiB实测36.1秒、约0.93Mbps，出口采样约1Mbps。弃用HTB/宿主机代理，不再挂限速socket。网关通过admin API实时验证115 Open挂载及上传速率1–120 KiB/s，页面只读；普通上传须显式设置UPLOAD_ENABLED=true和OPENLIST_UPLOAD_VERIFIED=true，旧EGRESS标记不能放行。不要在上传中更改OpenList设置。新的网关版本仍待NAS构建测试。
+## 115原生直连
+
+在迁移设置选择115原生直连，填入同一账户的独立Access/Refresh Token及CID（根目录0），保存前验证账户与目录。不使用OpenList API完成目录浏览/迁移。OSS未命中秒传走顺序分片上传，文件载荷最多112KiB/s，公网带宽待实测；仍需UPLOAD_ENABLED=true。旧OpenList配置和既有记录保留，切换不自动迁移证据。清理代理必须同步配置同一后端并通过既有安全验收，未配置不得删除。当前不自动重传不确定写入；断点续传仍待开发。

@@ -89,12 +89,13 @@ class CleanupTasks:
             row=c.execute('select j.local,j.cloud,e.local_fp,e.sha1,e.cloud_path,e.cloud_base from jobs j join evidence e on j.id=e.job_id where j.id=? and j.state=\'verified\'',(job,)).fetchone()
         if row is None: raise CleanupBlocked('没有已核验的迁移证据')
         row=dict(row); cfg=self.config['services']; cp=cloudpath(cfg['CLOUD_PREFIX'],row['cloud'])
-        if row['cloud_path']!=cp or row['cloud_base']!=cfg['OPENLIST_URL'].rstrip('/') or not re.fullmatch('[0-9a-f]{40}',row['sha1']):
+        base=self.context().ol.base if cfg.get('CLOUD_BACKEND')=='115' else cfg['OPENLIST_URL'].rstrip('/')
+        if row['cloud_path']!=cp or row['cloud_base']!=base or not re.fullmatch('[0-9a-f]{40}',row['sha1']):
             raise CleanupBlocked('迁移证据与宿主机配置不一致')
         return row
 
     def context(self):
-        from .gateway import make_openlist
+        from .gateway import make_cloud
         cfg=dict(self.config['services'])
         cache=self.config.get('pan_token_cache')
         if cache:
@@ -111,7 +112,7 @@ class CleanupTasks:
         cfg['QB_MOUNT_PREFIX']=self.config['qb_host_root']
         # The root-owned layout may name the host transport for the same OpenList service.
         if self.config.get('openlist_host_url'):cfg['OPENLIST_URL']=self.config['openlist_host_url']
-        return SimpleNamespace(root=strm.parent, prefix=cfg['CLOUD_PREFIX'], ol=make_openlist(cfg), settings=cfg)
+        return SimpleNamespace(root=strm.parent, prefix=cfg['CLOUD_PREFIX'], ol=make_cloud(cfg), settings=cfg)
 
     def check_cloud(self, g, row, target, fp):
         from .gateway import sha1_file, remote_sha1, cloudpath

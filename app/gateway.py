@@ -117,7 +117,7 @@ class Gateway:
     def upload_enabled(self):
         return self.allow_upload and (self.egress_check is None or self.egress_check())
     def require_upload(self):
-        if not self.upload_enabled(): raise ValueError('普通上传未启用：须验证 OpenList 原生服务器上传限速（1–120 KiB/s）')
+        if not self.upload_enabled(): raise ValueError('普通上传未启用：请核实当前115连接及限速配置')
     def submit(self,jobs):
         if any(j.mode=='upload' for j in jobs): self.require_upload()
         for j in jobs:
@@ -158,8 +158,11 @@ class Gateway:
                     self.store.update(i,'uploading',0,size)
                     try:
                         rate=min(int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125,120*1024)
-                        self.ol.put(cp,p,h,lambda n:progress('uploading',n),rate=rate)
-                        outcome='OpenList 上传返回成功（是否秒传未知）'
+                        if getattr(self.ol,'direct',False) is True:
+                            outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
+                        else:
+                            self.ol.put(cp,p,h,lambda n:progress('uploading',n),rate=rate)
+                            outcome='OpenList 上传返回成功（是否秒传未知）'
                     except (httpx.HTTPError,ValueError,OSError):
                         outcome='上传响应异常，重新查询目标（未自动重传）'
             self.store.update(i,'verifying',0,size)
@@ -215,6 +218,27 @@ def qb_guard(p, config=None):
 def make_openlist(values):
     return OpenList(values['OPENLIST_URL'], values['OPENLIST_TOKEN'], values['OPENLIST_PUBLIC_URL'], [h.strip().lower() for h in values['CLOUD_HOSTS'].split(',') if h.strip()])
 
+def make_cloud(values,tokens=None):
+    if values.get('CLOUD_BACKEND')=='115':
+        from .direct115 import NativeCloud
+        return NativeCloud(values,tokens=tokens)
+    return make_openlist(values)
+
+def cloud_identity(g):
+    try:return g.ol.base if g.ol.token else ''
+    except (ValueError,httpx.HTTPError,OSError):return ''
+
+def configure_cloud(g,values):
+    g.settings=values;g.ol=make_cloud(values,g.pan_tokens);g.prefix=values['CLOUD_PREFIX']
+    if values.get('CLOUD_BACKEND')=='115':
+        g.allow_upload=flag('UPLOAD_ENABLED')
+        g.egress_check=lambda:g.ol.ready()
+    else:
+        from .native_upload_limit import upload_policy_ready
+        g.allow_upload=flag('UPLOAD_ENABLED') and flag('OPENLIST_UPLOAD_VERIFIED')
+        g.egress_check=lambda:upload_policy_ready(g.ol,g.prefix)
+    return g
+
 @asynccontextmanager
 async def lifespan(app):
     db = env('DB_PATH','/data/jobs.sqlite')
@@ -224,9 +248,7 @@ async def lifespan(app):
     app.state.config_lock = threading.Lock()
     values = service_settings.load(app.state.settings_path)
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('OPENLIST_UPLOAD_VERIFIED'))
-    app.state.g.settings = values
-    from .native_upload_limit import upload_policy_ready
-    app.state.g.egress_check = lambda: upload_policy_ready(app.state.g.ol, app.state.g.prefix)
+    configure_cloud(app.state.g,values)
     yield
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
 
@@ -258,7 +280,7 @@ def migration_script(): return FileResponse(Path(__file__).with_name('migration-
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('OPENLIST_UPLOAD_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base)}
+    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('OPENLIST_UPLOAD_VERIFIED'),'cloud_configured':bool(g.ol.token),'cloud_backend':g.settings.get('CLOUD_BACKEND','openlist')}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g
@@ -366,7 +388,7 @@ def account_update(req:Request,b:AccountUpdate):
 @app.get('/api/settings',dependencies=[Depends(auth)])
 def get_settings(req:Request):
     g=req.app.state.g
-    return {'values':service_settings.public(g.settings),'upload_enabled':g.upload_enabled(),
+    return {'values':service_settings.public(g.settings),'cloud_identity':cloud_identity(g), 'upload_enabled':g.upload_enabled(),
             'media_root':str(g.root),'active_jobs':g.store.active_count()}
 
 @app.put('/api/settings',dependencies=[Depends(auth),Depends(mutation)])
@@ -384,15 +406,16 @@ async def put_settings(req:Request):
             values=service_settings.merge(g.settings,patch)
             if values['STRM_SCAN_DIR']!=g.settings['STRM_SCAN_DIR'] and not safe_local(g.root,values['STRM_SCAN_DIR']).is_dir():
                 raise ValueError('所选 STRM 目录不存在或未挂载')
-            if g.allow_upload and any(values[k]!=g.settings[k] for k in ('OPENLIST_URL','OPENLIST_TOKEN','CLOUD_PREFIX')):
+            if g.allow_upload and values.get('CLOUD_BACKEND')=='openlist' and g.settings.get('CLOUD_BACKEND')=='openlist' and any(values[k]!=g.settings[k] for k in ('OPENLIST_URL','OPENLIST_TOKEN','CLOUD_PREFIX')):
                 raise HTTPException(409,'上传已启用，更改云端连接前需重新核实出口限速')
             new=copy(g)
-            new.settings=values
-            new.ol=make_openlist(values)
-            new.prefix=values['CLOUD_PREFIX']
+            configure_cloud(new,values)
+            if values.get('CLOUD_BACKEND')=='115':
+                # Read-only account/root validation before changing the persisted route.
+                new.ol.listing(new.prefix,1)
             service_settings.save(req.app.state.settings_path,values)
             req.app.state.g=new
-            return {'values':service_settings.public(values),'upload_enabled':new.upload_enabled(),
+            return {'values':service_settings.public(values),'cloud_identity':cloud_identity(new), 'upload_enabled':new.upload_enabled(),
                     'media_root':str(new.root),'active_jobs':0}
     return await run_in_threadpool(apply)
 

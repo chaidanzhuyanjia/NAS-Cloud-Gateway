@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import re
 
 DEFAULTS = {
+    'CLOUD_BACKEND': 'openlist',
     'OPENLIST_URL': '', 'OPENLIST_TOKEN': '', 'OPENLIST_PUBLIC_URL': '',
     'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
     'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'UPLOAD_RATE_KBPS': '1000', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
@@ -40,6 +41,10 @@ def validate(values):
                 raise ValueError()
         except ValueError:
             raise ValueError(key + ' 地址格式不正确') from None
+    if values['CLOUD_BACKEND'] not in ('openlist','115'):
+        raise ValueError('未知115连接方式')
+    if values['CLOUD_BACKEND']=='115' and (not (values['PAN115_ACCESS_TOKEN'] or values['PAN115_REFRESH_TOKEN']) or not values['PAN115_ROOT_CID']):
+        raise ValueError('直连115需要独立授权和根目录CID（根目录为0）')
     if not parts(values['CLOUD_PREFIX']):
         raise ValueError('请填写云端挂载路径')
     for host in values['CLOUD_HOSTS'].split(','):
