@@ -71,7 +71,7 @@ def main():
                     if 'complete' in page.locator('#cleanupJournal').inner_text():break
                     page.wait_for_timeout(100)
                 expect(page.locator('#cleanupJournal')).to_contain_text('complete');assert not (media/'TV'/'a.mkv').exists()
-                page.locator('nav button[data-tab="status"]').click(); expect(page.locator('#davAddress')).to_contain_text('/dav/'); expect(page.locator('#statusrows')).to_contain_text('1000 kbps')
+                page.locator('nav button[data-tab="status"]').click(); expect(page.locator('#davAddress')).to_have_count(0); expect(page.locator('#statusrows')).to_contain_text('1000 kbps')
                 page.locator('#checkMounts').click(); expect(page.locator('#mountRows')).to_contain_text('STRM')
                 page.locator('nav button[data-tab="settings"]').click(); expect(page.locator('#accountUsername')).to_have_value('admin'); expect(page.locator('#cfg_UPLOAD_RATE_KBPS')).to_have_value('1000')
                 page.locator('#cfg_UPLOAD_RATE_KBPS').fill('800'); page.locator('#cfg_STRM_SCAN_DIR').fill('STRM2'); page.locator('#saveSettings').click(); expect(page.locator('#notice')).to_have_text('配置已保存并生效')

@@ -1,11 +1,10 @@
-"""Personal NAS gateway: read-only local mounts, authenticated cloud links and migration jobs."""
+"""Personal NAS migration: read-only local mounts, verified 115 transfer and safe cleanup."""
 import os, re, time, json, sqlite3, hashlib, secrets, stat, threading, posixpath, logging
 from pathlib import Path, PurePosixPath
 from copy import copy
 from . import settings as service_settings
 from .job_store import JobStore, MAX_BATCH
 from .cloud_ops import prepare_upload
-from .traffic import Traffic, TrafficMiddleware
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
@@ -17,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from fastapi.responses import FileResponse, RedirectResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 log=logging.getLogger('gateway')
@@ -228,8 +227,6 @@ async def lifespan(app):
     app.state.g.settings = values
     from .host_control import upload_policy_ready
     app.state.g.egress_check = upload_policy_ready
-    app.state.traffic = Traffic(Path(db).with_name('traffic.sqlite'))
-    app.state.metrics={'local_requests':0,'cloud_candidate':0,'openlist_redirect_or_proxy':0}
     yield
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
 
@@ -249,7 +246,6 @@ async def bad(req,e): return JSONResponse({'detail':str(e)},400)
 async def upstream(req,e): return JSONResponse({'detail':'上游服务请求失败'},502)
 @app.exception_handler(OSError)
 async def os_error(req,e): return JSONResponse({'detail':'文件或存储访问失败'},400)
-app.add_middleware(TrafficMiddleware)
 @app.get('/health')
 def health(): return {'status':'ok'}
 @app.get('/',dependencies=[Depends(auth)])
@@ -262,7 +258,7 @@ def migration_script(): return FileResponse(Path(__file__).with_name('migration-
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('EGRESS_LIMIT_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base),'metrics':req.app.state.metrics,'emby_url':g.settings['EMBY_URL'],'openlist_url':g.ol.public}
+    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('EGRESS_LIMIT_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base)}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g
@@ -270,13 +266,6 @@ def listing(req:Request,source:str,path:str='',page:int=1):
     if source!='cloud' or not 1<=page<=10000: raise ValueError('参数无效')
     data=g.ol.listing(cloudpath(g.prefix,path),page)
     return {'content':[{'name':x['name'],'size':x.get('size',0),'is_dir':x.get('is_dir',False)} for x in data.get('content') or [] if 'immich' not in x['name'].casefold()], 'total':data.get('total')}
-@app.api_route('/download',methods=['GET','HEAD'],dependencies=[Depends(auth)])
-def download(req:Request,source:str,path:str):
-    g=req.app.state.g
-    if source=='local':
-        p=safe_local(g.root,path); fingerprint(p); req.app.state.metrics['local_requests']+=1; return FileResponse(p,media_type='application/octet-stream',filename=p.name)
-    if source!='cloud': raise ValueError('未知数据源')
-    url,mode=g.ol.link(cloudpath(g.prefix,path)); req.app.state.metrics[mode]+=1; return RedirectResponse(url,302)
 @app.post('/api/jobs',dependencies=[Depends(auth),Depends(mutation)],status_code=202)
 def create(req:Request,b:Batch):
     with req.app.state.config_lock:
@@ -324,10 +313,6 @@ def job_evidence(req:Request,ident:str):
             result['state']='metadata_matches'
             result['detail']='本地状态与原核验记录匹配，云端大小及SHA-1重新查询一致；真实播放、硬链接及做种检查仍需完成'
     return {**result,'local':row['local'],'cloud':row['cloud'],'can_delete':False}
-
-@app.get('/api/traffic',dependencies=[Depends(auth)])
-def traffic_history(req:Request):
-    return {'days':req.app.state.traffic.history(),'scope':'网关 HTTP 下载负载和302请求；UTC 日期，不代表整台 NAS 或客户端实际接收流量'}
 
 @app.get('/api/cleanup-preview',dependencies=[Depends(auth)])
 def preview(req:Request,path:str):
@@ -415,8 +400,6 @@ async def put_settings(req:Request):
 from .migration_plan import install as install_migration
 install_migration(app, auth, mutation)
 
-from .webdav import install as install_webdav
-install_webdav(app, auth)
 
 from .host_control import install as install_host_control
 install_host_control(app, auth, mutation)

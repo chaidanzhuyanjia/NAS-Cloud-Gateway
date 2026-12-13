@@ -50,7 +50,7 @@ class Tests(unittest.TestCase):
                 auth=('admin','test7'); self.assertEqual(c.get('/api/list?source=local').status_code,401)
                 self.assertEqual(c.get('/',auth=auth).status_code,200)
                 self.assertEqual(c.get('/api/list?source=local',auth=auth).json()['content'][0]['name'],'a.bin')
-                r=c.get('/download?source=local&path=a.bin',headers={'Range':'bytes=1-3'},auth=auth);self.assertEqual(r.status_code,206);self.assertEqual(r.content,b'bcd')
+                self.assertEqual(c.get('/download?source=local&path=a.bin',auth=auth).status_code,404)
                 self.assertEqual(c.get('/api/list?source=local&path=..',auth=auth).status_code,400)
                 b={'jobs':[{'local':'a.bin','cloud':'a.bin','mode':'upload'}]}
                 self.assertEqual(c.post('/api/jobs',auth=auth,json=b).status_code,403)

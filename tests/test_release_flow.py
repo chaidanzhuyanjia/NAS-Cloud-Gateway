@@ -57,13 +57,12 @@ class ReleaseFlowTests(unittest.TestCase):
             self.assertEqual(r.status_code,202)
             row=self.wait_job(r.json()['ids'][0]); self.assertEqual(row['mode'],'verify'); self.assertEqual(row['state'],'verified'); put.assert_not_called()
 
-    def test_real_download_route_counts_range(self):
+    def test_retired_access_routes_and_history_preserved(self):
+        traffic=self.root/'traffic.sqlite';traffic.write_bytes(b'legacy traffic database sentinel')
         with TestClient(app,follow_redirects=False) as c:
-            self.assertEqual(c.get('/api/traffic').status_code,401)
-            r=c.get('/download?source=local&path=a.mkv',auth=self.auth,headers={'Range':'bytes=1-3'})
-            self.assertEqual(r.status_code,206); self.assertEqual(r.content,b'bcd')
-            c.head('/download?source=local&path=a.mkv',auth=self.auth)
-            with patch.object(OpenList,'link',return_value=('https://example.org/a','cloud_candidate')):
-                self.assertEqual(c.get('/download?source=cloud&path=a.mkv',auth=self.auth).status_code,302)
-            days=c.get('/api/traffic',auth=self.auth).json()['days']; self.assertEqual(len(days),1)
-            self.assertEqual((days[0]['local_bytes'],days[0]['local_responses'],days[0]['redirects']),(3,1,1))
+            for method,path in [('GET','/download?source=local&path=a.mkv'),('HEAD','/download?source=cloud&path=a.mkv'),('PROPFIND','/dav/'),('GET','/dav/cloud/a.mkv'),('GET','/api/traffic')]:
+                self.assertEqual(c.request(method,path,auth=self.auth).status_code,404)
+            self.assertEqual(c.get('/api/list?source=local',auth=self.auth).status_code,200)
+            home=c.get('/',auth=self.auth).text
+            self.assertIn('NAS 115 迁移工具',home);self.assertNotIn('davAddress',home);self.assertNotIn('trafficRows',home)
+            self.assertEqual(traffic.read_bytes(),b'legacy traffic database sentinel')
