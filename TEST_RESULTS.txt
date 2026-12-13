@@ -39,3 +39,5 @@ Round 10 egress: 71/71 integrated unittest PASS (real local Unix-socket IPC, fak
 Round 10 final: 73/73 integrated unittest PASS, compileall and node --check PASS; offline Chromium desktop/mobile smoke PASS. Emby session observation and qBittorrent cross-hardlink checks use MockTransport. No Docker/Podman executable in isolated environment; no real provider, client playback, NAS or production deletion tests. No deployment.
 
 Round 11 token rotation: baseline 73/73 and updated 76/76 Python unittest PASS, compileall and node --check PASS, source blobs verified. OAuth tests use MockTransport; real authorization and provider calls NOT RUN.
+
+Round 11 cleanup: 82/82 integrated unittest PASS, compileall, node --check and original offline desktop/mobile Chromium smoke PASS. Actual temporary multi-link unlink and Unix socket IPC, fake HTTP Range byte matching, mock cloud/QB/Emby checks. No real NAS cleanup, provider authentication or Docker build.

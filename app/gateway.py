@@ -416,3 +416,6 @@ install_host_control(app, auth, mutation)
 def diagnose_playback(req:Request,cloud:str):
     from .playback import observe
     return observe(req.app.state.g,cloud)
+
+from .cleanup_control import install as install_cleanup_control
+install_cleanup_control(app, auth, mutation)

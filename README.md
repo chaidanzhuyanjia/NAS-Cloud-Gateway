@@ -120,3 +120,5 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 可选填写 EMBY_API_URL（含实际 API 前缀）、EMBY_API_KEY、EMBY_STRM_PATH_PREFIX，不改既有 Emby 访问地址。联合预检的播放观察按钮对匹配 STRM 的同一会话/媒体源进行两次只读采样，观察客户端报告播放进度变化；不代表实际解码、云端直连或删除许可。qBittorrent 全部任务（包括暂停）按路径映射检查同 inode，不因存在多个硬链接而跳过检查。生产清理仍禁用。
 
 115独立授权的自动刷新已支持：可选专用Refresh Token，经官方SDK对应的passportapi /open/refreshToken 轮换后持久化至 data/pan115-tokens.json，权限0600；读取请求鉴权失败时可刷新并重试一次，写入不重放。刷新结果不明时停止自动重试。请勿复用正在由OpenList刷新的令牌；同一115账号可使用独立授权，仍需确认账号和CID。真实授权尚未验证。
+
+清理闭环：从已核验任务进入网页清理区，宿主机代理依据root配置的媒体目录映射和现有服务凭证读取只读迁移数据库，生成全部硬链接路径计划；用户确认路径、云端实际播放和相关写入已暂停后方可提交。重新计算本地SHA-1并对比云端元数据、HTTPS头尾Range字节，观察同一Emby STRM播放进度，核对QB任务及宿主机进程引用。每个unlink前后持久化记录；中断不续删，显示原文件/替换/缺失/未知路径及文件系统空闲块变化。确认暂停写入为操作者声明，不代表服务被自动停止。生产代理默认未连接，cleanup_enabled未启用；需真实DSM配置与实机验收。主网关媒体仍只读。

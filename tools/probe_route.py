@@ -19,7 +19,7 @@ def origin(url):
     return u.hostname.lower(), u.port or 443
 
 
-def probe(client, url, auth, intermediate, cloud_hosts, start, end):
+def probe(client, url, auth, intermediate, cloud_hosts, start, end, expected_bytes=None):
     initial = origin(url)
     hops = []
     visited = set()
@@ -58,6 +58,8 @@ def probe(client, url, auth, intermediate, cloud_hosts, start, end):
                 raise ProbeError('响应压缩，无法精确核验字节范围')
             size = 0
             for chunk in response.iter_raw(chunk_size=4096):
+                if expected_bytes is not None and chunk!=expected_bytes[size:size+len(chunk)]:
+                    raise ProbeError('远端区间字节与本地文件不一致')
                 size += len(chunk)
                 if size > end - start + 1:
                     raise ProbeError('响应超过请求范围')

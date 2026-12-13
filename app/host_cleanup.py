@@ -79,7 +79,7 @@ def host_open_handles(fp, proc='/proc'):
     return sorted(set(matches))
 
 
-def execute_cleanup(roots, target, expected, selected, *, confirm, maintenance, cloud_check, playback_check, qb_check, handles_check=host_open_handles):
+def execute_cleanup(roots, target, expected, selected, *, confirm, maintenance, cloud_check, playback_check, qb_check, handles_check=host_open_handles, journal=lambda path, removed:None):
     """Explicit host-only execution; callers must quiesce writers and supply live checks.
 
     No claim of atomic multi-unlink: a mid-operation failure returns the exact partial result.
@@ -105,8 +105,10 @@ def execute_cleanup(roots, target, expected, selected, *, confirm, maintenance, 
                 now=file_fp(os.stat(path.name,dir_fd=fd,follow_symlinks=False))
                 if now[:4]!=fp[:4] or now[-1]!=fp[-1]-i or (i==0 and now!=fp):
                     raise CleanupBlocked('删除过程中发现文件状态变化')
+                journal(str(path),removed)
                 os.unlink(path.name,dir_fd=fd); removed.append(str(path))
                 os.fsync(fd)
+                journal(None,removed)
             except (OSError,CleanupBlocked):
                 error='清理中断；保留剩余链接，不自动重试'; break
         after=os.fstatvfs(dirs[0][1]); delta=after.f_bfree*after.f_frsize-blocks

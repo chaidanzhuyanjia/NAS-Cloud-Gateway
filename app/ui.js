@@ -63,12 +63,12 @@ async function trafficHistory(){
 let cleanupGeneration=0;
 function openCleanup(local,cloud){
     const n=++cleanupGeneration;
-    show('cleanup');$('cleanupPath').value=local;$('reviewCloud').value=cloud;
+    show('cleanup');cleanupJob=null;$('cleanupPrepare').disabled=true;$('cleanupPath').value=local;$('reviewCloud').value=cloud;
     for(const id of ['migrationEvidence','reviewResult','playbackResult','inspection','linkInspection'])$(id).replaceChildren();
     return n;
 }
 async function showEvidence(job){
-    const n=openCleanup(job.local,job.cloud);
+    const n=openCleanup(job.local,job.cloud);cleanupJob=job.id;readCleanup().catch(error);
     const d=await api('/api/jobs/'+encodeURIComponent(job.id)+'/evidence');
     if(n!==cleanupGeneration||tab!=='cleanup')return;
     defs($('migrationEvidence'),{'本地文件':d.local,'云端文件':d.cloud,'结果':d.detail,'SHA-1':d.sha1||'—','原核验时间':d.checked_at?new Date(d.checked_at*1000).toLocaleString():'—','可删除':'否'});
@@ -83,7 +83,7 @@ $('runReview').onclick=async()=>{
     }catch(e){error(e)}finally{b.disabled=false}
 };
 
-for(const id of ['cleanupPath','reviewCloud'])$(id).oninput=()=>{++cleanupGeneration;for(const output of ['migrationEvidence','reviewResult','playbackResult','inspection','linkInspection'])$(output).replaceChildren()};
+for(const id of ['cleanupPath','reviewCloud'])$(id).oninput=()=>{cleanupJob=null;$('cleanupPrepare').disabled=true;++cleanupGeneration;for(const output of ['migrationEvidence','reviewResult','playbackResult','inspection','linkInspection'])$(output).replaceChildren()};
 
 $('accountForm').onsubmit=async e=>{
     e.preventDefault();
@@ -114,3 +114,26 @@ $('observePlayback').onclick=async()=>{
     const b=$('observePlayback'),n=++cleanupGeneration;b.disabled=true;notice();$('playbackResult').replaceChildren();
     try{const d=await api('/api/diagnostics/playback?'+new URLSearchParams({cloud:$('reviewCloud').value}));if(n!==cleanupGeneration||tab!=='cleanup')return;defs($('playbackResult'),{'观察状态':d.state,'进度增加会话':d.matched_sessions,'播放方式':d.methods.join('；')||'未确认','说明':d.detail});}catch(e){error(e)}finally{b.disabled=false}
 };
+
+let cleanupJob=null,cleanupRecords=[],cleanupAvailable=false,cleanupEnabled=false;
+function renderCleanupRecord(){
+    const d=cleanupRecords.find(x=>x.id===$('cleanupRecord').value);
+    $('cleanupJournal').replaceChildren();$('cleanupConfirm').hidden=!d||d.state!=='ready'||!cleanupEnabled;
+    for(const k of ['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'])$(k).checked=false;
+    $('cleanupExecute').disabled=true;
+    if(!d)return;
+    defs($('cleanupJournal'),{'任务状态':d.state,'本地文件':d.local||'—','云端文件':d.cloud||'—','全部计划路径':(d.paths||[]).join('；')||'待生成','已删除':(d.removed||[]).join('；')||'无已记录删除','剩余':(d.remaining||[]).join('；')||'—','中断时待核对路径':d.pending_path||'—','中断后实际路径状态':(d.observed_paths||[]).map(x=>x.path+' · '+({original_present:'原文件仍存在',replaced:'路径已被替换',missing:'路径不存在',unknown:'无法确认'}[x.state]||x.state)).join('；')||'—','文件系统空闲块变化':d.observed_free_bytes_delta==null?'未测量':String(d.observed_free_bytes_delta)+' B','说明':d.detail});
+}
+async function readCleanup(selectId=null){
+    const d=await api('/api/cleanup/tasks');cleanupAvailable=d.available;cleanupEnabled=d.enabled;cleanupRecords=d.records||[];
+    $('cleanupPrepare').disabled=!cleanupAvailable||!cleanupJob;
+    defs($('cleanupAgent'),{'代理':d.available?'已连接':'未连接','生产删除':d.enabled?'宿主机已允许，仍需逐项确认':'未启用'});
+    const sel=$('cleanupRecord'),old=selectId||sel.value;sel.replaceChildren();
+    for(const r of cleanupRecords){const o=document.createElement('option');o.value=r.id;o.textContent=(r.local||r.job)+' · '+r.state;sel.append(o)}
+    if(cleanupRecords.some(r=>r.id===old))sel.value=old;
+    renderCleanupRecord();
+}
+$('cleanupStatus').onclick=()=>readCleanup().catch(error);$('cleanupRecord').onchange=renderCleanupRecord;
+for(const k of ['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'])$(k).onchange=()=>{$('cleanupExecute').disabled=!['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'].every(id=>$(id).checked)};
+$('cleanupPrepare').onclick=async()=>{const job=cleanupJob;if(!job)return;$('cleanupPrepare').disabled=true;try{const d=await api('/api/cleanup/tasks/prepare',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({job})});notice('已提交清理预览，使用刷新清理记录查看结果');await readCleanup(d.id)}catch(e){error(e)}finally{$('cleanupPrepare').disabled=!cleanupAvailable||!cleanupJob}};
+$('cleanupExecute').onclick=async()=>{const id=$('cleanupRecord').value;if(!id||!window.confirm('永久删除计划中的全部媒体硬链接？此操作不可撤销。'))return;$('cleanupExecute').disabled=true;try{const d=await api('/api/cleanup/tasks/execute',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({id,confirmed:$('cleanupConfirmPaths').checked,playback_confirmed:$('cleanupConfirmPlayback').checked,writers_paused:$('cleanupConfirmWriters').checked})});notice('已提交宿主机清理任务，请刷新记录查看执行状态');await readCleanup(d.id)}catch(e){error(e);await readCleanup(id).catch(()=>{})}};
