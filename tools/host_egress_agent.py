@@ -7,7 +7,7 @@ import socketserver
 import signal
 import stat
 from pathlib import Path
-from .egress_limit import HANDLE, plan, inspect, apply, execute
+from .egress_limit import HANDLE, plan, inspect, apply, execute, read_policy
 from .host_socket import socket_owner
 
 
@@ -18,9 +18,10 @@ def boot_id():
 class Controller:
     def __init__(self, config, state_file, runner=execute, boot=None):
         self.interface=config['interface']; self.link=config['link_mbps']; self.lan=config['lan']; self.proxy=config.get('proxy')
+        self.backend=config.get('tc_backend','flower')
         self.state_file=Path(state_file); self.runner=runner; self.boot=boot or boot_id()
-        plan(self.interface,1000,self.link,self.lan,self.proxy)
-        self.config_hash=hashlib.sha256(json.dumps([self.interface,self.link,self.lan,self.proxy],sort_keys=True).encode()).hexdigest()
+        plan(self.interface,1000,self.link,self.lan,self.proxy,self.backend)
+        self.config_hash=hashlib.sha256(json.dumps([self.interface,self.link,self.lan,self.proxy]+([self.backend] if self.backend!='flower' else []),sort_keys=True).encode()).hexdigest()
         self.state=json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
 
     def save(self, value):
@@ -29,21 +30,22 @@ class Controller:
 
     def signature(self):
         # Non-statistical tc output only. A foreign modification invalidates ownership.
-        values=[json.loads(self.runner(['tc','-j',kind,'show','dev',self.interface]+(['parent',HANDLE] if kind=='filter' else []))) for kind in ('qdisc','class','filter')]
+        values=[read_policy(self.interface,kind,self.runner,self.backend) for kind in ('qdisc','class','filter')]
         return hashlib.sha256(json.dumps(values,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
     def status(self):
-        snapshot=inspect(self.interface,self.runner); owned=False
+        snapshot=inspect(self.interface,self.runner,self.backend); owned=False
         if snapshot['root_owned'] and self.state.get('boot')==self.boot and self.state.get('config')==self.config_hash:
             owned=self.state.get('signature')==self.signature()
         return {'available':True,'interface':self.interface,'lan':self.lan,'proxy':self.proxy,
-                'active':owned,'foreign_policy':snapshot['root_owned'] and not owned,
+                'active':owned,'foreign_policy':not owned and any(x.get('root') and (x.get('handle')!='0:' or x.get('kind') not in ('noqueue','pfifo_fast')) for x in snapshot['qdiscs']),
+                'tc_backend':self.backend,'proxy_scope':'host' if self.backend=='u32' and self.proxy else 'port',
                 'rate_kbps':self.state.get('rate_kbps',1000),'classes':snapshot['classes'],
                 'detail':'宿主机规则已安装；真实公网及局域网吞吐仍需实测' if owned else '本工具未确认有效限速规则'}
 
     def enable(self, rate):
         if type(rate) is not int: raise ValueError('速率必须为整数kbps')
-        commands=plan(self.interface,rate,self.link,self.lan,self.proxy)
+        commands=plan(self.interface,rate,self.link,self.lan,self.proxy,self.backend)
         status=self.status()
         if status['active']:
             if rate==status['rate_kbps']: return status
@@ -51,7 +53,7 @@ class Controller:
         if status['foreign_policy']: raise ValueError('已有不属于本工具的策略，拒绝覆盖')
         installed=False
         try:
-            apply(commands,self.interface,self.runner); installed=True
+            apply(commands,self.interface,self.runner,self.backend); installed=True
             value={'enabled':True,'rate_kbps':rate,'boot':self.boot,'config':self.config_hash,'signature':self.signature()}
             self.save(value)
             result=self.status()

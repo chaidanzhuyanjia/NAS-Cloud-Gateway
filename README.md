@@ -18,3 +18,6 @@
 - 不接入或修改 Audio Station、File Station、Synology Drive、自研音乐App、CineNAS TV、Immich。既有 Emby 8099 和 MoviePilot 保持独立，STRM/Emby只作安全清理依据。历史WebDAV及下载代码见Git历史，不再启动相关路由。
 - 本地验证：python -m unittest discover -s tests -q；python -m compileall -q app tests tools；node --check app/ui.js；node --check app/migration-ui.js；python -m tools.browser_smoke（Playwright/Chromium，离线DOM与模拟云端）。不得使用GitHub Actions。
 - 当前85项保留测试通过，真实DSM、115授权与迁移、公网吞吐、生产删除及Docker构建尚未验收。全量完成后统一部署，详见 RELEASE_CHECKLIST.md。
+
+## DSM 旧版 tc 兼容
+实机已证实HTB和u32可用，flower/JSON不可用。root代理配置明确指定 `tc_backend: "u32"`；使用文本状态和规则签名，不依赖 `tc -j`。为避免IPv4分片和IPv6扩展头绕过限速，兼容模式对配置的整个旁路由主机（当前192.168.0.4）优先限速，包含该主机非代理业务；其他已确认LAN网段豁免。不是实际吞吐验证；ovs_eth2上的OpenList容器和真实公网/IPv6/LAN路径必须测量后才允许普通上传。旧版容器688a935已在用户NAS构建且健康；新宿主机代理尚未安装。

@@ -76,7 +76,7 @@ def configure(layout, container, config_dir, runner=execute):
     if Path(egress['socket']).parent!=Path(cleanup['socket']).parent or egress['socket_gid']!=cleanup['socket_gid']:
         raise ValueError('两个代理需共享相同的socket目录和访问组')
     from .egress_limit import plan
-    plan(egress['interface'],1000,egress['link_mbps'],egress['lan'],egress.get('proxy'))
+    plan(egress['interface'],1000,egress['link_mbps'],egress['lan'],egress.get('proxy'),egress.get('tc_backend','flower'))
     for n in SERVICES:
         p=config_dir/f'{n}.json'
         if p.exists() or p.is_symlink():raise ValueError('已有宿主机配置，未覆盖')
