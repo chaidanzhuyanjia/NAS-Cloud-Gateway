@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id); let source='local',path='',page=1,tab='files',generation=0; const names={files:'文件管理',jobs:'迁移与校验',cleanup:'空间清理预检',status:'服务状态',settings:'网关设置'};
 const stages={queued:'排队',hashing:'本地 SHA-1',uploading:'发送至 OpenList',verifying:'云端核验',verified:'核验通过',blocked:'阻塞',interrupted:'已中断',cancelled:'已取消'};
 function notice(s=''){$('notice').textContent=s}async function api(url,opt={}){const r=await fetch(url,opt);let d=await r.json();if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:'请求失败 '+r.status);return d}const query=(s,p)=>new URLSearchParams({source:s,path:p});function button(s,fn){const b=document.createElement('button');b.textContent=s;b.onclick=fn;return b}function cell(tr,s){const c=tr.insertCell();if(s instanceof Node)c.append(s);else c.textContent=String(s??'—');return c}function fmt(n){if(!Number.isFinite(n))return '—';return n>=1073741824?(n/1073741824).toFixed(2)+' GiB':n>=1048576?(n/1048576).toFixed(1)+' MiB':n+' B'}function error(e){notice(e.message)}
-async function files(){$('chooseDestination').hidden=true;const id=++generation,s=source,p=path,pg=page;const d=await api('/api/list?'+query(s,p)+'&page='+pg);if(id!==generation||tab!=='files')return;$('chooseDestination').hidden=s!=='cloud';$('entries').replaceChildren();$('path').textContent='/'+p;$('page').textContent=s==='cloud'?'第 '+pg+' 页':'全部';$('prev').disabled=s!=='cloud'||pg===1;$('next').disabled=s!=='cloud'||typeof d.total!=='number'||pg*100>=d.total;for(const x of d.content){const tr=$('entries').insertRow(),full=[p,x.name].filter(Boolean).join('/');cell(tr,x.is_dir?button('▸ '+x.name,()=>{path=full;page=1;refresh()}):x.name);cell(tr,x.is_dir?'—':fmt(x.size));cell(tr,x.is_dir?'—':x.links);const actions=cell(tr,'');if(s==='local')actions.append(migrationControl(full),' ');if(!x.is_dir){const a=document.createElement('a');a.textContent='下载';a.href='/download?'+query(s,full);a.rel='noreferrer';a.target='_blank';actions.append(a);if(s==='cloud'){actions.append(' ',button('直链诊断',()=>{show('status');$('cloudProbe').value=full;$('probe').click()}));}if(s==='local'){actions.append(' ',button('核验',()=>{show('jobs');$('manualBatch').open=true;$('batch').value=full+'\t'+full}), ' ',button('清理预检',()=>{show('cleanup');$('cleanupPath').value=full}));}}}}
+async function files(){$('chooseDestination').hidden=true;const id=++generation,s=source,p=path,pg=page;const list=$('entries');list.replaceChildren();list.setAttribute('aria-busy','true');$('prev').disabled=true;$('next').disabled=true;$('path').textContent='/'+p;$('page').textContent='正在读取…';for(const key of ['local','cloud'])$(key).setAttribute('aria-pressed',String(key===s));let d;try{d=await api('/api/list?'+query(s,p)+'&page='+pg)}finally{if(id===generation){list.removeAttribute('aria-busy');if(!d)$('page').textContent='读取失败'}}if(id!==generation||tab!=='files')return;$('chooseDestination').hidden=s!=='cloud';$('entries').replaceChildren();$('path').textContent='/'+p;$('page').textContent=s==='cloud'?'第 '+pg+' 页':'全部';$('prev').disabled=s!=='cloud'||pg===1;$('next').disabled=s!=='cloud'||typeof d.total!=='number'||pg*100>=d.total;for(const x of d.content){const tr=$('entries').insertRow(),full=[p,x.name].filter(Boolean).join('/');cell(tr,x.is_dir?button('▸ '+x.name,()=>{path=full;page=1;refresh()}):x.name);cell(tr,x.is_dir?'—':fmt(x.size));cell(tr,x.is_dir?'—':x.links);const actions=cell(tr,'');if(s==='local')actions.append(migrationControl(full),' ');if(!x.is_dir){const a=document.createElement('a');a.textContent='下载';a.href='/download?'+query(s,full);a.rel='noreferrer';a.target='_blank';actions.append(a);if(s==='cloud'){actions.append(' ',button('直链诊断',()=>{show('status');$('cloudProbe').value=full;$('probe').click()}));}if(s==='local'){actions.append(' ',button('核验',()=>{show('jobs');$('manualBatch').open=true;$('batch').value=full+'\t'+full}), ' ',button('清理预检',()=>{openCleanup(full,'')}));}}}}
 let jobOffset=0,jobGeneration=0;
 async function jobs(){const n=++jobGeneration;const filter=$('jobFilter').value;const d=await api('/api/jobs/page?'+new URLSearchParams({limit:50,offset:jobOffset,state:filter}));if(n!==jobGeneration)return;if(jobOffset>0&&!d.rows.length){jobOffset=Math.max(0,jobOffset-50);return jobs()}$('jobSummary').textContent=Object.entries(d.counts).map(([k,v])=>(stages[k]||k)+' '+v).join(' · ');$('jobPage').textContent='共 '+d.total+' 条 · 第 '+(Math.floor(jobOffset/50)+1)+' 页';$('jobPrev').disabled=jobOffset===0;$('jobNext').disabled=jobOffset+50>=d.total;$('jobrows').replaceChildren();for(const x of d.rows){const tr=$('jobrows').insertRow();cell(tr,x.local+' → '+x.cloud);cell(tr,stages[x.state]||x.state);const pr=document.createElement('progress');pr.max=100;pr.value=x.total?100*x.done/x.total:0;const c=cell(tr,pr);c.append(' '+Math.round(pr.value)+'%');const detail=cell(tr,x.detail||'—');if(x.state==='queued')detail.append(' ',button('取消排队',async()=>{try{await api('/api/jobs/'+encodeURIComponent(x.id)+'/cancel',{method:'POST',headers:{'X-Gateway-Action':'1'}});await jobs()}catch(e){error(e)}}));if(['interrupted','blocked','cancelled'].includes(x.state))detail.append(' ',button('重新核验',()=>reverify(x).catch(error)));if(x.state==='verified')detail.append(' ',button('清理证据',()=>showEvidence(x).catch(error)))}}
 $('jobFilter').onchange=()=>{jobOffset=0;jobs().catch(error)};$('jobPrev').onclick=()=>{jobOffset=Math.max(0,jobOffset-50);jobs().catch(error)};$('jobNext').onclick=()=>{jobOffset+=50;jobs().catch(error)};
@@ -33,7 +33,7 @@ $('settingsForm').onsubmit=async e=>{
         const patch={};
         for(const k of settingKeys)patch[k]=$('cfg_'+k).value;
         const d=await api('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(patch)});
-        renderSettings(d);notice('配置已保存并生效');
+        renderSettings(d);migrationDestination=null;invalidateMigration();renderMigration();notice('配置已保存并生效');
     }catch(e){error(e)}finally{b.disabled=false}
 };
 $('testSettings').onclick=async()=>{
@@ -60,20 +60,30 @@ async function trafficHistory(){
     for(const x of d.days){const tr=$('trafficRows').insertRow();cell(tr,x.day);cell(tr,fmt(x.local_bytes));cell(tr,x.local_responses);cell(tr,x.redirects)}
 }
 
+let cleanupGeneration=0;
+function openCleanup(local,cloud){
+    const n=++cleanupGeneration;
+    show('cleanup');$('cleanupPath').value=local;$('reviewCloud').value=cloud;
+    for(const id of ['migrationEvidence','reviewResult','inspection','linkInspection'])$(id).replaceChildren();
+    return n;
+}
 async function showEvidence(job){
-    show('cleanup');$('cleanupPath').value=job.local;$('reviewCloud').value=job.cloud;
-    $('migrationEvidence').replaceChildren();
+    const n=openCleanup(job.local,job.cloud);
     const d=await api('/api/jobs/'+encodeURIComponent(job.id)+'/evidence');
+    if(n!==cleanupGeneration||tab!=='cleanup')return;
     defs($('migrationEvidence'),{'本地文件':d.local,'云端文件':d.cloud,'结果':d.detail,'SHA-1':d.sha1||'—','原核验时间':d.checked_at?new Date(d.checked_at*1000).toLocaleString():'—','可删除':'否'});
 }
 
 $('runReview').onclick=async()=>{
-    const b=$('runReview');b.disabled=true;notice();$('reviewResult').replaceChildren();
+    const b=$('runReview'),n=++cleanupGeneration;b.disabled=true;notice();$('reviewResult').replaceChildren();
     try{
         const d=await api('/api/cleanup-review?'+new URLSearchParams({local:$('cleanupPath').value,cloud:$('reviewCloud').value}));
+        if(n!==cleanupGeneration||tab!=='cleanup')return;
         defs($('reviewResult'),{'STRM匹配路径':d.strm.matches.join('；')||'未找到路径式匹配','STRM扫描状态':d.strm.state+(d.strm.complete?' · 完整':' · 未完整'),'硬链接路径':d.links.paths.join('；')||'无','全部链接已定位':d.links.all_links_located?'是':'否','做种检查':d.qb,'已分配块上限（非实测释放量）':fmt(d.potential_bytes),'实际释放空间':'未执行清理','说明':d.detail});
     }catch(e){error(e)}finally{b.disabled=false}
 };
+
+for(const id of ['cleanupPath','reviewCloud'])$(id).oninput=()=>{++cleanupGeneration;for(const output of ['migrationEvidence','reviewResult','inspection','linkInspection'])$(output).replaceChildren()};
 
 $('accountForm').onsubmit=async e=>{
     e.preventDefault();

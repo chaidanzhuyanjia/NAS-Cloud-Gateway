@@ -27,3 +27,5 @@ Round 9 account/directory: integrated Python regression 54/54 PASS. New account 
 Round 9 DSM/WebDAV: 58/58 integrated Python tests PASS. Offline test SPK created and archive/registration/checksum/icon dimensions verified. Read-only WebDAV auth, PROPFIND, Range, redirect, write rejection and traffic accounting tested with TestClient. Real DSM/client compatibility/browser/Docker NOT RUN.
 
 Round 9 traffic: 60/60 integrated Python tests PASS, compileall PASS. HTB planner/rollback tests use a mocked runner only; no privileged qdisc changes or actual WAN/LAN throughput measurement. NAS/browser/Docker not run.
+
+Round 9 UI: exact Git-matched frontend reconstructed. Updated frontend blobs match tested local source. Offline Chromium desktop/mobile interaction smoke passed using injected original HTML/CSS/JS and ASGI TestClient with fake cloud. Actual HTTP navigation blocked by browser administrator policy; no real network browser test. Node syntax and Python 60/60 PASS.

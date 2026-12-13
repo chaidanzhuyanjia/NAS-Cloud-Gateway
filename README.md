@@ -105,3 +105,5 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 网关 /dav/ 提供 local 与 cloud 两个只读目录，支持 OPTIONS、PROPFIND Depth 0/1、GET/HEAD、本地 Range 和原云端跳转规则；WebDAV 下载纳入网关流量计量。使用现有账号。当前是受限的只读协议子集，不支持写入、锁定、无限递归；未完成各播放器或群晖原生套件实机适配。
 
 网页设置新增网关发送速率（默认1000 kbps，局域网请求输入节流）；这不保证 OpenList 二次缓存后上传或整机公网流量。tools/egress_limit.py 支持宿主机 HTB 限速方案规划、显式 apply 和 status，使用管理员明确选择的出口接口、LAN CIDR 及真实链路速率，代理端点优先限速。仅支持无自定义根 qdisc 的适用 Linux 网卡，拒绝覆盖现有策略；设置失败尝试删除本工具的 qdisc。DSM tc/flower/HTB 支持、IPv6/多网卡/旁路由真实路径、实际 WAN/LAN 吞吐、掉电恢复均未验证，禁止直接用于生产。Web 服务不获 root 或 Docker socket 权限，不自动执行宿主机限速。只有完成独立实测才能启用上传。
+
+本地浏览器回归工具采用离线 Chromium DOM 与真实 ASGI TestClient、模拟 OpenList；实际 HTTP 导航在当前环境被管理员策略阻止，不能代表 HTTPS、真实 NAS、真实115或浏览器缓存行为验收。改进目录加载状态、来源选中样式、迁移预览失效处理、清理结果隔离及移动端表单排版。
