@@ -20,9 +20,12 @@ class Controller:
         self.interface=config['interface']; self.link=config['link_mbps']; self.lan=config['lan']; self.proxy=config.get('proxy')
         self.backend=config.get('tc_backend','flower')
         self.state_file=Path(state_file); self.runner=runner; self.boot=boot or boot_id()
-        plan(self.interface,1000,self.link,self.lan,self.proxy,self.backend)
+        self.commands(1000)
         self.config_hash=hashlib.sha256(json.dumps([self.interface,self.link,self.lan,self.proxy]+([self.backend] if self.backend!='flower' else []),sort_keys=True).encode()).hexdigest()
         self.state=json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+
+    def commands(self, rate):
+        return plan(self.interface,rate,self.link,self.lan,self.proxy,self.backend)
 
     def save(self, value):
         from app.settings import save
@@ -45,7 +48,7 @@ class Controller:
 
     def enable(self, rate):
         if type(rate) is not int: raise ValueError('速率必须为整数kbps')
-        commands=plan(self.interface,rate,self.link,self.lan,self.proxy,self.backend)
+        commands=self.commands(rate)
         status=self.status()
         if status['active']:
             if rate==status['rate_kbps']: return status
@@ -120,8 +123,10 @@ def main():
     def stop(*_): raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,stop)
     with socket_owner(socket_path):
-        controller=Controller(config,state_file)
-        if config.get('restore_on_start',False): controller.restore()
+        if config.get('scope')!='migration':
+            raise SystemExit('整机限速已退役；只允许独立迁移容器限速')
+        from .migration_egress import MigrationController
+        controller=MigrationController(config,state_file)
         with socketserver.UnixStreamServer(str(socket_path),Handler) as server:
             server.controller=controller; os.chown(socket_path,0,int(config.get('socket_gid',0)));os.chmod(socket_path,0o660)
             try: server.serve_forever()

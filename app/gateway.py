@@ -117,7 +117,7 @@ class Gateway:
     def upload_enabled(self):
         return self.allow_upload and (self.egress_check is None or self.egress_check())
     def require_upload(self):
-        if not self.upload_enabled(): raise ValueError('普通上传未启用：须验证实际公网出口且当前限速规则有效（不超过1 Mbps）')
+        if not self.upload_enabled(): raise ValueError('普通上传未启用：须确认独立迁移上传实例及其限速规则有效（不超过1 Mbps）')
     def submit(self,jobs):
         if any(j.mode=='upload' for j in jobs): self.require_upload()
         for j in jobs:
@@ -226,7 +226,7 @@ async def lifespan(app):
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('EGRESS_LIMIT_VERIFIED'))
     app.state.g.settings = values
     from .host_control import upload_policy_ready
-    app.state.g.egress_check = upload_policy_ready
+    app.state.g.egress_check = lambda: upload_policy_ready(app.state.g.ol.base)
     yield
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
 

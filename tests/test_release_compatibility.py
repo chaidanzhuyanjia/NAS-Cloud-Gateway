@@ -54,14 +54,14 @@ class ReleaseCompatibilityTests(unittest.TestCase):
                 self.assertEqual(g.store.rows()[0]['state'],'blocked');g.ol.put.assert_not_called();g.ol.listing.assert_not_called()
             finally:g.pool.shutdown()
         for response,expected in [({'available':True,'active':True,'foreign_policy':False,'rate_kbps':1000},True),({'available':True,'active':True,'foreign_policy':False,'rate_kbps':1001},False),({'available':True,'active':False,'foreign_policy':False,'rate_kbps':1000},False),({'available':True,'active':True,'foreign_policy':True,'rate_kbps':1000},False),({},False)]:
-            with patch('app.host_control.call_agent',return_value=response):self.assertEqual(upload_policy_ready(),expected)
-        with patch('app.host_control.call_agent',side_effect=OSError):self.assertFalse(upload_policy_ready())
+            with patch('app.host_control.call_agent',return_value={**response,'scope':'migration','endpoint':'http://migration-openlist:5244','worker_ip':'172.30.0.2'}),patch('app.host_control.socket.getaddrinfo',return_value=[(0,0,0,'',('172.30.0.2',5244))]):self.assertEqual(upload_policy_ready('http://migration-openlist:5244'),expected)
+        with patch('app.host_control.call_agent',side_effect=OSError):self.assertFalse(upload_policy_ready('http://migration-openlist:5244'))
 
     def test_api_refuses_changing_shaper_while_upload_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);media=p/'media';media.mkdir()
-            env={'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test7','MEDIA_ROOT':str(media),'DB_PATH':str(p/'jobs.db'),'UPLOAD_ENABLED':'true','EGRESS_LIMIT_VERIFIED':'true'}
-            with patch.dict(os.environ,env),TestClient(app) as c,patch('app.host_control.call_agent',return_value={'available':True,'active':True,'foreign_policy':False,'rate_kbps':1000}) as call:
+            env={'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test7','MEDIA_ROOT':str(media),'DB_PATH':str(p/'jobs.db'),'UPLOAD_ENABLED':'true','EGRESS_LIMIT_VERIFIED':'true','OPENLIST_URL':'http://migration-openlist:5244'}
+            with patch.dict(os.environ,env),TestClient(app) as c,patch('app.host_control.call_agent',return_value={'available':True,'active':True,'foreign_policy':False,'rate_kbps':1000,'scope':'migration','endpoint':'http://migration-openlist:5244','worker_ip':'172.30.0.2'}) as call,patch('app.host_control.socket.getaddrinfo',return_value=[(0,0,0,'',('172.30.0.2',5244))]):
                 a=('admin','test7');h={'X-Gateway-Action':'1'}
                 self.assertTrue(c.get('/api/status',auth=a).json()['upload_enabled'])
                 ident=app.state.g.store.add('a','a','upload');call.reset_mock()

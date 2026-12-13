@@ -21,3 +21,7 @@
 
 ## DSM 旧版 tc 兼容
 实机已证实HTB和u32可用，flower/JSON不可用。root代理配置明确指定 `tc_backend: "u32"`；使用文本状态和规则签名，不依赖 `tc -j`。为避免IPv4分片和IPv6扩展头绕过限速，兼容模式对配置的整个旁路由主机（当前192.168.0.4）优先限速，包含该主机非代理业务；其他已确认LAN网段豁免。不是实际吞吐验证；ovs_eth2上的OpenList容器和真实公网/IPv6/LAN路径必须测量后才允许普通上传。旧版容器688a935已在用户NAS构建且健康；新宿主机代理尚未安装。
+
+## 当前限速范围（优先于旧整机说明）
+
+仅迁移上传≤1000kbps。旧整机宿主机配置已退役，不再启动，不影响Emby、QB、共享OpenList、局域网或其他服务。OpenList会缓存/分片上传，网关到OpenList的节流不能证明真实公网上传限速。采用可选 compose.migration-uplink.yaml 的独立 migration-openlist 实例，复用现有镜像版本（先由管理员给现有镜像打本地 nas115-migration-openlist:local 标签），独立数据卷、独立桥接网络、仅本机管理5245端口、同一115账号独立授权；不复制原共享OpenList的轮换令牌。新root代理配置 scope=migration、restore_on_start=false，固定限定该容器标签/网络/命名空间和eth0，通过nsenter进入已打开的网络命名空间，HTB单限速类约束该实例出口（含少量控制流量），不在宿主机ovs_eth2上设置规则。网关迁移OpenList URL必须为http://migration-openlist:5244 且DNS匹配实时实例IP。普通上传仍需要真实吞吐验证及现有静态允许标志；先保留禁用。切换网关OpenList端点后旧迁移证据需重新核验；原共享OpenList保持不变。服务/容器重启后需要重新确认当前实例规则。91项本地测试通过，独立Docker和实际nsenter/吞吐尚未实测。

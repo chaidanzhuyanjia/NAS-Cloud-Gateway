@@ -49,3 +49,5 @@ Round 12: baseline 88/88; integrated 91/91 unittest PASS, compileall and node --
 Migration-only scope: 85/85 remaining integrated unittest PASS, compileall and both Node syntax checks PASS, offline Chromium desktop/mobile migration/cleanup flow PASS. Removed six tests of intentionally retired WebDAV/download accounting modules; updated route regression asserts 404 and preserved legacy traffic file. No Docker build, real NAS/cloud or production deletion. No deployment.
 
 DSM compatibility: user terminal confirms Docker build/healthy HTTP 200 and OpenList directory read, veth HTB/u32 IPv4+IPv6 install PASS; old tc -j/flower unsupported. 88/88 local integrated unittest PASS including simulated old tc lifecycle, compileall PASS. No live throughput measurement or deployment of new host agent.
+
+Migration-only egress change: 91/91 integrated unittest PASS, compileall and both JS node --check PASS. Scoped controller and Docker identity, namespace lifecycle and endpoint binding use mock fixtures. No new Docker build, real nsenter/HTB throughput, real auth or NAS deployment in this round. User instructed to stop prior host-wide service; not executed by assistant.

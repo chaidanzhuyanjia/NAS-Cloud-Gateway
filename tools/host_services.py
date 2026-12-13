@@ -57,7 +57,7 @@ def stage(source,dest):
     src=source/'requirements.txt'
     if not src.is_file() or src.is_symlink():raise ValueError('缺少依赖清单')
     (dest/'requirements.txt').write_bytes(src.read_bytes());(dest/'requirements.txt').chmod(0o600)
-    for name in ('compose.host-agents.yaml','deployment/host-layout.example.json'):
+    for name in ('compose.host-agents.yaml','compose.migration-uplink.yaml','deployment/host-layout.example.json'):
         src=source/name
         if src.is_file() and not src.is_symlink():
             out=dest/name;out.parent.mkdir(mode=0o700,exist_ok=True);out.write_bytes(src.read_bytes());out.chmod(0o600)
@@ -75,8 +75,7 @@ def configure(layout, container, config_dir, runner=execute):
     egress,cleanup=data['egress'],data['cleanup']
     if Path(egress['socket']).parent!=Path(cleanup['socket']).parent or egress['socket_gid']!=cleanup['socket_gid']:
         raise ValueError('两个代理需共享相同的socket目录和访问组')
-    from .egress_limit import plan
-    plan(egress['interface'],1000,egress['link_mbps'],egress['lan'],egress.get('proxy'),egress.get('tc_backend','flower'))
+    if egress.get('scope')!='migration':raise ValueError('整机限速已退役；只允许迁移实例')
     for n in SERVICES:
         p=config_dir/f'{n}.json'
         if p.exists() or p.is_symlink():raise ValueError('已有宿主机配置，未覆盖')
@@ -152,8 +151,12 @@ def rollback(prefix,python,config_dir,units_dir,runner=execute):
         raise ValueError('存在运行中清理，请先完成或核查，不强行停止')
     # Stop new requests before touching qdisc, then use the same ownership checks offline.
     runner(['systemctl','disable','--now',unit_name('cleanup')]);runner(['systemctl','disable','--now',unit_name('egress')])
-    controller=Controller(egress,cfg['egress'].with_name('egress-state.json'),runner)
-    controller.disable()
+    if egress.get('scope')=='migration':
+        from .migration_egress import MigrationController
+        MigrationController(egress,cfg['egress'].with_name('egress-state.json')).dispatch({'action':'disable'})
+    else:
+        # Historical installations: only roll back rules with verified ownership.
+        Controller(egress,cfg['egress'].with_name('egress-state.json'),runner).disable()
     return {'stopped':list(SERVICES),'retained':'保留程序、配置、清理记录及媒体；只停用本工具确认拥有的限速规则'}
 
 

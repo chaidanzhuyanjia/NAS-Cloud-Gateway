@@ -41,11 +41,11 @@ class HostEgressTests(unittest.TestCase):
         def mutation(x_gateway_action:str=Header(default='')):
             if x_gateway_action!='1': raise HTTPException(403)
         install(app,auth,mutation)
-        with TestClient(app) as c, patch('app.host_control.call_agent',return_value={'available':True,'active':True}) as call:
+        with TestClient(app) as c, patch('app.host_control.call_agent',return_value={'available':True,'active':True,'scope':'migration','endpoint':'http://migration-openlist:5244'}) as call:
             self.assertEqual(c.get('/api/egress').status_code,401); a={'X-Auth':'ok'}
             self.assertEqual(c.post('/api/egress',headers=a,json={'action':'enable','rate_kbps':1000}).status_code,403)
             a['X-Gateway-Action']='1'; self.assertEqual(c.post('/api/egress',headers=a,json={'action':'exec'}).status_code,422)
-            self.assertEqual(c.post('/api/egress',headers=a,json={'action':'enable','rate_kbps':1000}).status_code,200);call.assert_called_once_with({'action':'enable','rate_kbps':1000})
+            self.assertEqual(c.post('/api/egress',headers=a,json={'action':'enable','rate_kbps':1000}).status_code,200);self.assertEqual(call.call_args_list[-1].args,({'action':'enable','rate_kbps':1000},))
 
     def test_unix_socket_round_trip(self):
         import socketserver

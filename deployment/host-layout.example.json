@@ -1,9 +1,6 @@
 {
   "egress": {
-    "interface": "REPLACE_WITH_ACTUAL_INTERFACE",
-    "link_mbps": 1000,
-    "lan": ["192.168.0.0/24"],
-    "proxy": ["192.168.0.4", 1081],
+    "scope": "migration",
     "socket": "/run/nas-cloud-gateway-agent/egress.sock",
     "socket_gid": 10001,
     "restore_on_start": false

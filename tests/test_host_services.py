@@ -39,7 +39,7 @@ class HostServiceTests(unittest.TestCase):
         from tools.host_services import configure
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'data').mkdir();cfg=root/'cfg';cfg.mkdir();layout=root/'layout.json'
-            layout.write_text(json.dumps({'egress':{'interface':'eth0','link_mbps':1000,'lan':['192.168.0.0/24'],'proxy':['192.168.0.4',1081],'socket':'/run/nas-cloud-gateway-agent/egress.sock','socket_gid':10001,'restore_on_start':True},'cleanup':{'socket':'/run/nas-cloud-gateway-agent/cleanup.sock','socket_gid':10001,'cleanup_enabled':True,'gateway_db':str(root/'data'/'jobs.sqlite')}}))
+            layout.write_text(json.dumps({'egress':{'scope':'migration','socket':'/run/nas-cloud-gateway-agent/egress.sock','socket_gid':10001,'restore_on_start':True},'cleanup':{'socket':'/run/nas-cloud-gateway-agent/cleanup.sock','socket_gid':10001,'cleanup_enabled':True,'gateway_db':str(root/'data'/'jobs.sqlite')}}))
             (root/'data'/'service-settings.json').write_text(json.dumps({'OPENLIST_TOKEN':'saved','PAN115_REFRESH_TOKEN':'dedicated'}))
             with patch('tools.host_services.trusted_path',side_effect=lambda p,directory=False:Path(p)):
                 result=configure(layout,'gateway',cfg,lambda _:json.dumps(['OPENLIST_URL=http://host.docker.internal:5244','OPENLIST_TOKEN=initial']))

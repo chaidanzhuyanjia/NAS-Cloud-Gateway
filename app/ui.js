@@ -92,13 +92,13 @@ function renderEgress(d){
     $('egressEnable').disabled=!d.available||d.active||d.foreign_policy;
     $('egressDisable').disabled=!d.available||!d.active;
     if(d.rate_kbps)$('egressRate').value=d.rate_kbps;
-    defs($('egressResult'),{'连接':d.available?'已连接':'未连接','网卡':d.interface||'—','本工具规则':d.active?'已安装':'未确认','局域网豁免':(d.lan||[]).join('；')||'—','代理流量':d.proxy?d.proxy.join(':'):'—','规则冲突':d.foreign_policy?'存在':'未发现','说明':d.detail});
+    defs($('egressResult'),{'连接':d.available?'已连接':'未连接','限速实例':d.container||'—','本工具规则':d.active?'已安装':'未确认','规则冲突':d.foreign_policy?'存在':'未发现','说明':d.detail});
 }
 async function readEgress(){renderEgress(await api('/api/egress'))}
 $('egressCheck').onclick=()=>readEgress().catch(error);
 async function changeEgress(action){
-    const rate=Number($('egressRate').value);if(action==='enable'&&(!Number.isInteger(rate)||rate<1))return notice('请输入有效速率');
-    if(!window.confirm(action==='enable'?'应用宿主机出口限速？可能影响公网连接。':'停用本工具的宿主机出口限速？'))return;
+    const rate=Number($('egressRate').value);if(action==='enable'&&(!Number.isInteger(rate)||rate<1||rate>1000))return notice('请输入有效速率');
+    if(!window.confirm(action==='enable'?'应用独立迁移实例上传限速？不会修改整机网卡。':'停用迁移实例限速？普通上传将停止准入。'))return;
     $('egressEnable').disabled=true;$('egressDisable').disabled=true;
     try{const payload=action==='enable'?{action,rate_kbps:rate}:{action};renderEgress(await api('/api/egress',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(payload)}));}catch(e){error(e);await readEgress().catch(()=>{})}
 }
