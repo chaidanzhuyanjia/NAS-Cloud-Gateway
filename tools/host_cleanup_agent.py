@@ -3,10 +3,12 @@ import argparse
 import json
 import os
 import socketserver
+import signal
 import stat
 from pathlib import Path
 from app.cleanup_tasks import CleanupTasks
 from .host_egress_agent import Handler
+from .host_socket import socket_owner
 
 
 def trusted_path(path, directory=False):
@@ -31,16 +33,19 @@ def main():
     sock=Path(cfg['socket']);parent=sock.parent
     if sock.name!='cleanup.sock' or parent.name!='nas-cloud-gateway-agent' or not sock.is_absolute(): raise SystemExit('请使用独立清理socket路径')
     trusted_path(parent.parent,True);parent.mkdir(mode=0o750,exist_ok=True);trusted_path(parent,True)
-    if sock.exists() or sock.is_symlink(): raise SystemExit('清理socket已存在')
     journal=cfgpath.with_name('cleanup-journal');journal.mkdir(mode=0o700,exist_ok=True);trusted_path(journal,True)
     if journal.stat().st_mode & 0o077: raise SystemExit('清理记录目录须仅root可访问')
     gid=int(cfg.get('socket_gid',0));os.chown(parent,0,gid);os.chmod(parent,0o750)
-    controller=CleanupTasks(cfg,journal)
-    try:
-        with socketserver.UnixStreamServer(str(sock),Handler) as server:
-            server.controller=controller;os.chown(sock,0,gid);os.chmod(sock,0o660)
-            try: server.serve_forever()
-            finally: sock.unlink(missing_ok=True)
-    finally: controller.worker.shutdown(wait=True)
+    def stop(*_): raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,stop)
+    with socket_owner(sock):
+        controller=CleanupTasks(cfg,journal)
+        try:
+            with socketserver.UnixStreamServer(str(sock),Handler) as server:
+                server.controller=controller;os.chown(sock,0,gid);os.chmod(sock,0o660)
+                try: server.serve_forever()
+                except KeyboardInterrupt: pass
+                finally: sock.unlink(missing_ok=True)
+        finally: controller.worker.shutdown(wait=True)
 
 if __name__=='__main__': main()

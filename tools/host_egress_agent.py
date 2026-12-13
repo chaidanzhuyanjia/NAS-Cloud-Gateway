@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 import socketserver
+import signal
 import stat
 from pathlib import Path
 from .egress_limit import HANDLE, plan, inspect, apply, execute
+from .host_socket import socket_owner
 
 
 def boot_id():
@@ -110,15 +112,18 @@ def main():
     for directory in (parent,*parent.parents):
         ds=directory.stat()
         if ds.st_uid!=0 or ds.st_mode & 0o022: raise SystemExit('socket目录链必须由root控制')
-    if socket_path.exists() or socket_path.is_symlink(): raise SystemExit('socket已存在，禁止覆盖正在运行的代理')
     os.chown(parent,0,int(config.get('socket_gid',0))); os.chmod(parent,0o750)
     state_file=cfgpath.with_name('egress-state.json')
     if state_file.is_symlink() or (state_file.exists() and (not state_file.is_file() or state_file.stat().st_uid!=0 or state_file.stat().st_mode & 0o022)): raise SystemExit('状态文件不安全')
-    controller=Controller(config,state_file)
-    if config.get('restore_on_start',False): controller.restore()
-    with socketserver.UnixStreamServer(str(socket_path),Handler) as server:
-        server.controller=controller; os.chown(socket_path,0,int(config.get('socket_gid',0)));os.chmod(socket_path,0o660)
-        try: server.serve_forever()
-        finally: socket_path.unlink(missing_ok=True)
+    def stop(*_): raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,stop)
+    with socket_owner(socket_path):
+        controller=Controller(config,state_file)
+        if config.get('restore_on_start',False): controller.restore()
+        with socketserver.UnixStreamServer(str(socket_path),Handler) as server:
+            server.controller=controller; os.chown(socket_path,0,int(config.get('socket_gid',0)));os.chmod(socket_path,0o660)
+            try: server.serve_forever()
+            except KeyboardInterrupt: pass
+            finally: socket_path.unlink(missing_ok=True)
 
 if __name__=='__main__': main()

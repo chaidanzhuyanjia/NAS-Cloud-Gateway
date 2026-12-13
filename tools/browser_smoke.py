@@ -9,6 +9,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright, expect
 from app.gateway import app, OpenList
+from app.cleanup_tasks import CleanupTasks
+from app.settings import DEFAULTS
 
 
 def load_ui(page,client,auth):
@@ -41,7 +43,9 @@ def main():
             if path=='/115/TV/a.mkv': return {'is_dir':False,'size':6,'hash_info':{'sha1':digest},'raw_url':'https://cloud.example/a?sign=private'}
             raise ValueError('unexpected file')
         env={'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'old','MEDIA_ROOT':str(media),'DB_PATH':str(root/'jobs.db'),'OPENLIST_URL':'http://openlist:5244','OPENLIST_TOKEN':'fake','CLOUD_PREFIX':'/115','CLOUD_HOSTS':'cloud.example','STRM_URL_PREFIX':'https://files.example/d/115/','UPLOAD_ENABLED':'false','EGRESS_LIMIT_VERIFIED':'false'}
-        with patch.dict(os.environ,env), patch.object(OpenList,'listing',listing), patch.object(OpenList,'get',get), TestClient(app) as client:
+        cfg={k:env.get(k,v) for k,v in DEFAULTS.items()}
+        cleanup=CleanupTasks({'media_roots':{'TV':str(media/'TV')},'strm_root':str(media/'STRM'),'gateway_db':str(root/'jobs.db'),'qb_host_root':str(media),'services':cfg,'cleanup_enabled':True},root/'journal',handles_check=lambda fp:[])
+        with patch.dict(os.environ,env), patch.object(OpenList,'listing',listing), patch.object(OpenList,'get',get), patch('app.cleanup_control.call',side_effect=cleanup.dispatch), patch.object(cleanup,'check_cloud',return_value=True), patch.object(cleanup,'check_playback',return_value=True), patch.object(cleanup,'check_qb',return_value=True), TestClient(app) as client:
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(executable_path=shutil.which('chromium'),args=['--no-sandbox'])
                 ctx=browser.new_context(http_credentials={'username':'admin','password':'old'},viewport={'width':1280,'height':800}); page=ctx.new_page(); errors=[]; page.on('pageerror',lambda e:errors.append(str(e)))
@@ -54,6 +58,19 @@ def main():
                 page.locator('#submitPlan').click(); expect(page.locator('#jobrows')).to_contain_text('核验通过',timeout=10000)
                 page.get_by_role('button',name='清理证据',exact=True).click(); expect(page.locator('#migrationEvidence')).to_contain_text('重新查询一致')
                 page.locator('#runReview').click(); expect(page.locator('#reviewResult')).to_contain_text('STRM/a.strm'); expect(page.locator('#reviewResult')).to_contain_text('未执行清理')
+                expect(page.locator('#cleanupPrepare')).to_be_enabled();page.locator('#cleanupPrepare').click()
+                for _ in range(20):
+                    page.locator('#cleanupStatus').click()
+                    if 'ready' in page.locator('#cleanupJournal').inner_text():break
+                    page.wait_for_timeout(100)
+                expect(page.locator('#cleanupJournal')).to_contain_text('ready');expect(page.locator('#cleanupJournal')).to_contain_text(str(media/'TV'/'a.mkv'));expect(page.locator('#cleanupExecute')).to_be_disabled()
+                for key in ('cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'):page.locator('#'+key).check()
+                expect(page.locator('#cleanupExecute')).to_be_enabled();page.once('dialog',lambda d:d.accept());page.locator('#cleanupExecute').click()
+                for _ in range(20):
+                    page.locator('#cleanupStatus').click()
+                    if 'complete' in page.locator('#cleanupJournal').inner_text():break
+                    page.wait_for_timeout(100)
+                expect(page.locator('#cleanupJournal')).to_contain_text('complete');assert not (media/'TV'/'a.mkv').exists()
                 page.locator('nav button[data-tab="status"]').click(); expect(page.locator('#davAddress')).to_contain_text('/dav/'); expect(page.locator('#statusrows')).to_contain_text('1000 kbps')
                 page.locator('#checkMounts').click(); expect(page.locator('#mountRows')).to_contain_text('STRM')
                 page.locator('nav button[data-tab="settings"]').click(); expect(page.locator('#accountUsername')).to_have_value('admin'); expect(page.locator('#cfg_UPLOAD_RATE_KBPS')).to_have_value('1000')
@@ -62,6 +79,7 @@ def main():
                 page.locator('#accountUsername').fill('mine'); page.locator('#accountPassword').fill('7'); page.locator('#saveAccount').click(); expect(page.locator('#notice')).to_contain_text('账号已保存'); assert not errors, errors
                 ctx.close(); mobile=browser.new_context(http_credentials={'username':'mine','password':'7'},viewport={'width':390,'height':844},is_mobile=True,has_touch=True); m=mobile.new_page(); m.on('pageerror',lambda e:errors.append(str(e))); load_ui(m,client,('mine','7')); expect(m.locator('#entries')).to_contain_text('TV'); m.locator('nav button[data-tab="settings"]').click(); expect(m.locator('#accountUsername')).to_have_value('mine'); expect(m.locator('#cfg_UPLOAD_RATE_KBPS')).to_have_value('800'); expect(m.locator('#cfg_STRM_SCAN_DIR')).to_have_value('STRM2'); assert m.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'mobile page horizontal overflow'; assert not errors, errors
                 browser.close()
-            print('Chromium desktop/mobile smoke PASS: login, files, migration, cloud review, status, mounts, settings and account persistence')
+            cleanup.worker.shutdown(wait=True)
+            print('Chromium desktop/mobile smoke PASS: login, files, migration, cloud review, cleanup plan/confirmation/temporary unlink, status, mounts, settings and account persistence')
 
 if __name__=='__main__': main()

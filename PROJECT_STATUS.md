@@ -2,6 +2,15 @@
 
 ## 当前有效状态（优先于下方历史记录）
 
+- 权威开发分支 dev/deployment-diagnostics HEAD；第十一轮基线 7f7135766820070c92f517c99545d2cdcb80a9fd，主分支未修改。
+- 已收尾源码：115独立授权刷新、网页清理计划/实际执行/逐项持久化记录及中断路径核对；宿主机服务stage/configure/register/activate/rollback、已有凭证复用、Unix socket残留恢复、独立Compose overlay；只读WebDAV属性兼容与完整离线浏览器清理确认流程。
+- 本轮重新运行73项基线；最终88/88 Python联合测试、compileall、两个JS语法检查、Chromium桌面和手机离线交互（包含临时文件实际删除）、宿主机服务bundle离线stage成功。远端接口使用模拟；systemctl注册测试使用mock runner，未在实际DSM执行。真实隔离Linux veth创建成功，但内核6.18.64缺HTB（Specified qdisc kind is unknown），吞吐无法测量；本地无Docker/Podman。
+- 客户端：CineNAS远端可见开发HEAD aad3b14a（dev/full-r56-r62-20261101）等，-NASPlayer远端可见v0.27分支HEAD 61b05c95/4a8d6277/fce1513f 等；与已知较新实际开发版本不一致，未确认权威分支。所有三个已连接远程账号下设备均离线；旧分支未修改。File Station官方支持WebDAV远程连接；Audio Station媒体索引、Drive团队文件夹不直接支持远程挂载，保留现有本地原生服务；不得以模拟原生接管为完成。
+- 发布仍未就绪：真实115同账号授权/CID与秒传、真实MoviePilot/Emby/QB、DSM宿主机代理运行和1Mbps吞吐、实际生产清理、File Station实机连接、客户端权威源码接入及正式Docker构建。主网关保持只读、原上传开关不变；不部署、不接Immich、不改既有服务、不使用GitHub Actions。下轮只处理实机/客户端阻塞及发布，不再扩展外围功能。
+
+## 历史记录
+
+
 - 第十一轮基于 7f7135766820070c92f517c99545d2cdcb80a9fd：已实现115独立授权刷新、轮换令牌持久化、鉴权失败读取重试、写入不重放、刷新不确定停止；网页设置新增专用刷新令牌。原始73/73及更新76/76联合测试通过，compileall和Node语法检查通过，已核对实际本地Git blob。未访问真实115；不复用OpenList的轮换刷新令牌，不部署。
 
 - 权威开发分支：dev/deployment-diagnostics HEAD。本轮基线 065b3e26ece9742a05bc6cd8af3b8114b319e1d9，连续实现原生115 hash-only 秒传及 Pickcode 关联、宿主机清理执行原语、Unix socket 限速代理及网页操作、Emby 会话进度诊断、qBittorrent 同 inode 引用保护。

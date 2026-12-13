@@ -1,0 +1,25 @@
+{
+  "egress": {
+    "interface": "REPLACE_WITH_ACTUAL_INTERFACE",
+    "link_mbps": 1000,
+    "lan": ["192.168.0.0/24"],
+    "proxy": ["192.168.0.4", 1081],
+    "socket": "/run/nas-cloud-gateway-agent/egress.sock",
+    "socket_gid": 10001,
+    "restore_on_start": false
+  },
+  "cleanup": {
+    "socket": "/run/nas-cloud-gateway-agent/cleanup.sock",
+    "socket_gid": 10001,
+    "cleanup_enabled": false,
+    "gateway_db": "/volume1/docker/nas-cloud-gateway/data/jobs.sqlite",
+    "media_roots": {
+      "TV": "/volume1/Download/TV",
+      "movies": "/volume1/Download/movies"
+    },
+    "strm_root": "/volume1/Download/STRM",
+    "qb_host_root": "/volume1/Download",
+    "openlist_host_url": "http://127.0.0.1:5244",
+    "pan_token_cache": "/volume1/docker/nas-cloud-gateway/data/pan115-tokens.json"
+  }
+}

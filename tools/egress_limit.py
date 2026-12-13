@@ -22,8 +22,8 @@ def plan(interface, rate_kbps, link_mbps, lan, proxy=None):
     common=['tc']
     q=['qdisc','add','dev',interface,'root','handle',HANDLE,'htb','default','20']
     commands=[common+q]
-    for ident,parent,rate in [('1',HANDLE,f'{link_mbps}mbit'),('10','17:1',f'{link_mbps}mbit'),('20','17:1',f'{rate_kbps}kbit')]:
-        commands.append(common+['class','add','dev',interface,'parent',parent,'classid','17:'+ident,'htb','rate',rate,'ceil',rate])
+    for ident,parent,rate,ceil in [('1',HANDLE,f'{link_mbps}mbit',f'{link_mbps}mbit'),('10','17:1',f'{link_mbps*1000-rate_kbps}kbit',f'{link_mbps}mbit'),('20','17:1',f'{rate_kbps}kbit',f'{rate_kbps}kbit')]:
+        commands.append(common+['class','add','dev',interface,'parent',parent,'classid','17:'+ident,'htb','rate',rate,'ceil',ceil])
     def filt(proto,prio,match,target):
         return common+['filter','add','dev',interface,'parent',HANDLE,'protocol',proto,'prio',str(prio),'flower','skip_hw']+match+['classid',target]
     if proxy:

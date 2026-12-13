@@ -122,3 +122,11 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 115独立授权的自动刷新已支持：可选专用Refresh Token，经官方SDK对应的passportapi /open/refreshToken 轮换后持久化至 data/pan115-tokens.json，权限0600；读取请求鉴权失败时可刷新并重试一次，写入不重放。刷新结果不明时停止自动重试。请勿复用正在由OpenList刷新的令牌；同一115账号可使用独立授权，仍需确认账号和CID。真实授权尚未验证。
 
 清理闭环：从已核验任务进入网页清理区，宿主机代理依据root配置的媒体目录映射和现有服务凭证读取只读迁移数据库，生成全部硬链接路径计划；用户确认路径、云端实际播放和相关写入已暂停后方可提交。重新计算本地SHA-1并对比云端元数据、HTTPS头尾Range字节，观察同一Emby STRM播放进度，核对QB任务及宿主机进程引用。每个unlink前后持久化记录；中断不续删，显示原文件/替换/缺失/未知路径及文件系统空闲块变化。确认暂停写入为操作者声明，不代表服务被自动停止。生产代理默认未连接，cleanup_enabled未启用；需真实DSM配置与实机验收。主网关媒体仍只读。
+
+## 宿主机服务发布准备
+
+新增 tools/host_services.py：stage 离线打包Python源码和固定依赖（排除.env、数据库与凭证）；configure 根据管理员确认的真实部署布局，从现有网关容器环境及已保存设置复用服务凭证写入root私有配置；register 验证root控制路径、Python依赖和同名服务归属，注册独立systemd服务而不启动；activate 显式启动及开机启用；rollback 先检查清理任务状态，再停止本工具服务和移除经归属确认的限速规则，保留数据及记录。compose.host-agents.yaml 仅挂载root控制的Unix socket目录，主容器仍无root/NET_ADMIN。deployment/host-layout.example.json 为布局示例，旁路由SOCKS5为192.168.0.4:1081，网卡、LAN CIDR、链路和所有路径需最终实机确认。配置首次生成默认不启用清理和自动恢复；依赖使用现有Python环境或预先安装的固定依赖。DSM systemd兼容性及实际代理启动未测试。当前隔离Linux veth可创建，但HTB不可用，未测真实吞吐。
+
+## 原生套件和客户端边界
+
+WebDAV PROPFIND 支持明确属性、allprop/propname、未知属性404、文件长度、类型、修改时间及可用ETag，保留只读、Range和云端跳转。File Station 官方支持 WebDAV HTTPS Remote Connection：https://kb.synology.com/index.php/en-us/DSM/help/FileStation/connect?version=7 ，尚需真实File Station连接与跳转测试。DSM媒体索引禁止File Station远程挂载作为索引目录：https://kb.synology.com/index.php/en-nz/DSM/help/DSM/AdminCenter/application_mediaindexservice_general?version=7 ；Drive团队文件夹也不支持远程挂载：https://kb.synology.com/en-me/PAS/help/SynologyDrive/drive_admin_console 。保留Audio Station和Drive本地原生能力，不能宣称透过远程挂载实现透明云端索引/同步。两个自研客户端已有WebDAV能力，但当前远端分支陈旧、开发设备离线，未改客户端源码。

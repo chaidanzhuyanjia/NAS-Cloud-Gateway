@@ -1,0 +1,10 @@
+# Optional: merge with compose.yaml and your existing media override, only after host agents are ready.
+services:
+  gateway:
+    environment:
+      EGRESS_AGENT_SOCKET: /run/nas-cloud-gateway-agent/egress.sock
+      CLEANUP_AGENT_SOCKET: /run/nas-cloud-gateway-agent/cleanup.sock
+    group_add:
+      - "${HOST_AGENT_GID:-10001}"
+    volumes:
+      - ${HOST_AGENT_SOCKET_DIR:?Set the root-owned host agent socket directory}:/run/nas-cloud-gateway-agent:ro

@@ -30,3 +30,23 @@ class WebDAVTests(unittest.TestCase):
                 with patch.object(OpenList,'link',return_value=('https://cloud.example/a?sign=x','cloud_candidate')) as link:
                     r=c.get('/dav/cloud/a.mkv',auth=a);self.assertEqual(r.status_code,302);link.assert_called_once_with('/115/a.mkv')
                 self.assertEqual(c.get('/api/traffic',auth=a).json()['days'][0]['redirects'],1)
+    def test_named_properties_and_propname(self):
+        from xml.etree import ElementTree as ET
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);media=root/'media';media.mkdir();(media/'a.mkv').write_bytes(b'abc')
+            with patch.dict(os.environ,{'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test7','MEDIA_ROOT':str(media),'DB_PATH':str(root/'jobs.db')}),TestClient(app) as c:
+                a=('admin','test7');h={'Depth':'0'};url='/dav/local/a.mkv'
+                q=b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/><D:getlastmodified/><D:getcontentlength/><D:unknown/></D:prop></D:propfind>'
+                r=c.request('PROPFIND',url,auth=a,headers=h,content=q);self.assertEqual(r.status_code,207)
+                root_xml=ET.fromstring(r.content);ns={'d':'DAV:'};self.assertEqual(root_xml.findtext('.//d:getcontentlength',namespaces=ns),'3');self.assertTrue(root_xml.findtext('.//d:getetag',namespaces=ns));self.assertTrue(root_xml.findtext('.//d:getlastmodified',namespaces=ns));self.assertIn('404 Not Found',r.text)
+                r=c.request('PROPFIND',url,auth=a,headers=h,content=b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>');self.assertEqual(r.status_code,207);self.assertIsNone(ET.fromstring(r.content).findtext('.//d:getetag',default=None,namespaces=ns) or None)
+                self.assertEqual(c.request('PROPFIND',url,auth=a,headers=h,content=b'<bad>').status_code,400)
+                self.assertEqual(c.request('PROPFIND',url,auth=a,headers=h,content=b'<!DOCTYPE x><x/>').status_code,400)
+                self.assertEqual(c.request('PROPFIND',url,auth=a,headers=h,content=b'x'*65537).status_code,413)
+    def test_cloud_known_modified_hash_properties(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);(p/'media').mkdir()
+            with patch.dict(os.environ,{'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test7','MEDIA_ROOT':str(p/'media'),'DB_PATH':str(p/'jobs.db'),'CLOUD_PREFIX':'/115'}),TestClient(app) as c:
+                meta={'size':3,'is_dir':False,'modified':'2026-12-13T03:00:00Z','hash_info':{'sha1':'a'*40}}
+                with patch.object(OpenList,'get',return_value=meta):
+                    r=c.request('PROPFIND','/dav/cloud/a.mkv',auth=('admin','test7'),headers={'Depth':'0'});self.assertEqual(r.status_code,207);self.assertIn('Sun, 13 Dec 2026 03:00:00 GMT',r.text);self.assertIn('a'*40,r.text)

@@ -109,6 +109,8 @@ class CleanupTasks:
         cfg['STRM_SCAN_DIR']=strm.name
         # Use the same existing QB credentials with an explicit host path mapping.
         cfg['QB_MOUNT_PREFIX']=self.config['qb_host_root']
+        # The root-owned layout may name the host transport for the same OpenList service.
+        if self.config.get('openlist_host_url'):cfg['OPENLIST_URL']=self.config['openlist_host_url']
         return SimpleNamespace(root=strm.parent, prefix=cfg['CLOUD_PREFIX'], ol=make_openlist(cfg), settings=cfg)
 
     def check_cloud(self, g, row, target, fp):
