@@ -29,3 +29,33 @@ docker compose -f compose.yaml exec -T gateway python -c "import urllib.request;
 ## 日常
 
 仅人工选择允许迁移的影视，默认不删除源文件；先预览再提交。仅秒传不会发送文件内容；普通上传需要UPLOAD_ENABLED=true，OSS文件载荷上限112 KiB/s，实际公网总流量须测量。失败时不盲目重传；重新核验或显式续传。旧云端证据需重新核验；安全清理仍须独立宿主机保护及真实STRM/Emby、QB、硬链接验收。现有源码部署路径和账号不变；不使用GitHub Actions。真实NAS部署、真实115授权/OSS及生产删除待验收。
+
+
+## 批量迁移与隔离（2026-12-14 新流程，待实机验收）
+
+默认仅秒传：先跑可秒传的全部文件，再筛选“秒传未命中”，明确选择限速迁移或重新秒传。队列暂停仅在当前文件结束后停止新任务；取消仅影响排队。重启后的任务保持中断，不自动恢复上传。上传需 UPLOAD_ENABLED=true；112 KiB/s 是文件载荷上限，不保证公网总流量（协议、重传另计）。
+
+网页任务筛选“已核验”后点击批量安全预检，每页最多50条；需要真实STRM挂载、QB路径映射和凭证。结果是候选任务编号，不是删除授权。Emby进度诊断为可选抽检。停止网关及相关下载、整理、写入后，管理员才可在维护容器中执行隔离。不要启动旧OpenList、不要重新导入令牌。预览和隔离均只用当前持久化Access Token，不进行刷新。若令牌失效，恢复原网关授权后再操作。
+
+维护容器必须使用同一个真实共享目录的单一绑定挂载（不同bind挂载点即使同卷也可能EXDEV）。以下示例假设实际影视、STRM均位于 /volume1/Download；如不满足，先核实真实路径，不扩大挂载到整个NAS。隔离目录为 Download/.nas115-isolation，必须确认它不在任何媒体库/下载整理扫描范围内。
+
+```sh
+cd /volume1/docker/nas-cloud-gateway
+# 先停止提交及相关写入；在网页确认没有当前执行中的任务
+docker compose -f compose.yaml -f compose.media-recovery.yaml stop gateway
+# 只读预检；替换 JOB_ID 为网页提供的真实24位编号，可列多个
+docker run --rm --user 0:0 --env-file .env \
+  -v "$PWD/data:/data:ro" -v /volume1/Download:/work:ro \
+  nas-cloud-gateway-gateway python -m app.batch_cleanup preview JOB_ID
+# 预检通过，且人工确认播放抽检及暂停所有相关写入后才执行
+docker run --rm --user 0:0 --pid host --cap-add SYS_PTRACE --env-file .env \
+  -v "$PWD/data:/data:ro" -v /volume1/Download:/work:rw \
+  nas-cloud-gateway-gateway python -m app.batch_cleanup isolate JOB_ID --writers-paused --playback-confirmed
+# 恢复批次（如需），替换 BATCH_ID
+docker run --rm --user 0:0 -v /volume1/Download:/work:rw \
+  nas-cloud-gateway-gateway python -m app.batch_cleanup restore BATCH_ID --writers-paused
+# 完成后恢复网关（不启动旧OpenList）
+docker compose -f compose.yaml -f compose.media-recovery.yaml up -d --no-deps gateway
+```
+
+不自动删除隔离内容，不允许跨设备复制回退，不覆盖任何已存在路径。若中途失败，保留 manifest.json 和实际文件，按批次恢复；恢复时原目录必须仍存在。观察播放及种子情况后，通过 File Station 手工删除指定隔离批次的 files 子目录；保留 manifest 直到确认。隔离不释放磁盘空间，实际释放取决于硬链接、快照和共享数据块。

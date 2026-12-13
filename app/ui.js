@@ -43,6 +43,16 @@ $('testSettings').onclick=async()=>{
 };
 
 initMigration();
+$('batchCleanup').onclick=async()=>{
+    const b=$('batchCleanup');b.disabled=true;
+    try{
+        if($('jobFilter').value!=='verified')throw new Error('请先筛选已核验任务');
+        const d=await api('/api/jobs/page?'+new URLSearchParams({limit:50,offset:jobOffset,state:'verified'}));
+        if(!d.rows.length)throw new Error('本页没有已核验任务');
+        const r=await api('/api/cleanup-batch-preview',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({ids:d.rows.map(x=>x.id)})});
+        $('batchCleanupResult').textContent=r.rows.map(x=>x.local+' · '+(x.state==='candidate'?'候选 '+x.id:x.detail)).join('\n')+'\n仅候选，不删除；按README使用隔离命令。';
+    }catch(e){error(e)}finally{b.disabled=false}
+};
 show('files');
 
 async function retryUpload(job){
@@ -109,7 +119,7 @@ $('observePlayback').onclick=async()=>{
 let cleanupJob=null,cleanupRecords=[],cleanupAvailable=false,cleanupEnabled=false;
 function renderCleanupRecord(){
     const d=cleanupRecords.find(x=>x.id===$('cleanupRecord').value);
-    $('cleanupJournal').replaceChildren();$('cleanupConfirm').hidden=!d||d.state!=='ready'||!cleanupEnabled;
+    $('cleanupJournal').replaceChildren();$('cleanupConfirm').hidden=true;
     for(const k of ['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'])$(k).checked=false;
     $('cleanupExecute').disabled=true;
     if(!d)return;
@@ -117,7 +127,7 @@ function renderCleanupRecord(){
 }
 async function readCleanup(selectId=null){
     const d=await api('/api/cleanup/tasks');cleanupAvailable=d.available;cleanupEnabled=d.enabled;cleanupRecords=d.records||[];
-    $('cleanupPrepare').disabled=!cleanupAvailable||!cleanupJob;
+    $('cleanupPrepare').disabled=true;
     defs($('cleanupAgent'),{'代理':d.available?'已连接':'未连接','生产删除':d.enabled?'宿主机已允许，仍需逐项确认':'未启用'});
     const sel=$('cleanupRecord'),old=selectId||sel.value;sel.replaceChildren();
     for(const r of cleanupRecords){const o=document.createElement('option');o.value=r.id;o.textContent=(r.local||r.job)+' · '+r.state;sel.append(o)}
@@ -127,4 +137,4 @@ async function readCleanup(selectId=null){
 $('cleanupStatus').onclick=()=>readCleanup().catch(error);$('cleanupRecord').onchange=renderCleanupRecord;
 for(const k of ['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'])$(k).onchange=()=>{$('cleanupExecute').disabled=!['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'].every(id=>$(id).checked)};
 $('cleanupPrepare').onclick=async()=>{const job=cleanupJob;if(!job)return;$('cleanupPrepare').disabled=true;try{const d=await api('/api/cleanup/tasks/prepare',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({job})});notice('已提交清理预览，使用刷新清理记录查看结果');await readCleanup(d.id)}catch(e){error(e)}finally{$('cleanupPrepare').disabled=!cleanupAvailable||!cleanupJob}};
-$('cleanupExecute').onclick=async()=>{const id=$('cleanupRecord').value;if(!id||!window.confirm('永久删除计划中的全部媒体硬链接？此操作不可撤销。'))return;$('cleanupExecute').disabled=true;try{const d=await api('/api/cleanup/tasks/execute',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({id,confirmed:$('cleanupConfirmPaths').checked,playback_confirmed:$('cleanupConfirmPlayback').checked,writers_paused:$('cleanupConfirmWriters').checked})});notice('已提交宿主机清理任务，请刷新记录查看执行状态');await readCleanup(d.id)}catch(e){error(e);await readCleanup(id).catch(()=>{})}};
+$('cleanupExecute').onclick=async()=>{return; /* retired */const id=$('cleanupRecord').value;if(!id||!window.confirm('永久删除计划中的全部媒体硬链接？此操作不可撤销。'))return;$('cleanupExecute').disabled=true;try{const d=await api('/api/cleanup/tasks/execute',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({id,confirmed:$('cleanupConfirmPaths').checked,playback_confirmed:$('cleanupConfirmPlayback').checked,writers_paused:$('cleanupConfirmWriters').checked})});notice('已提交宿主机清理任务，请刷新记录查看执行状态');await readCleanup(d.id)}catch(e){error(e);await readCleanup(id).catch(()=>{})}};

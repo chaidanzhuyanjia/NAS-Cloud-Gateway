@@ -1,0 +1,220 @@
+"""Batch read-only verification and explicit, reversible host-side isolation.
+
+The web service can only preview. The command line does not refresh tokens,
+does not unlink originals, and does not offer permanent deletion.
+"""
+import argparse
+import ctypes
+import errno
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import stat
+import time
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from .host_cleanup import CleanupBlocked, locate_all, open_parent, host_open_handles, file_fp
+from .cleanup_tasks import durable_save
+from .migration_plan import MEDIA_SUFFIXES
+
+ID=re.compile(r'^[a-f0-9]{24}$')
+ROOTS=('movies','TV')
+
+def select_rows(db,ids):
+    if not ids or len(ids)>50 or len(set(ids))!=len(ids) or any(not ID.fullmatch(x) for x in ids):
+        raise ValueError('每批1至50条独立的已核验任务')
+    with closing(sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True)) as c:
+        c.row_factory=sqlite3.Row
+        rows=[]
+        for ident in ids:
+            row=c.execute("""select j.id,j.local,j.cloud,e.local_fp,e.sha1,e.cloud_path,e.cloud_base
+                from jobs j join evidence e on j.id=e.job_id
+                where j.id=? and j.state='verified'""",(ident,)).fetchone()
+            if row is None:raise ValueError('选中任务缺少已核验证据')
+            rows.append(dict(row))
+        return rows
+
+def check(g,row,roots,qb,*,full_hash=False):
+    from .gateway import safe_local,parts,fingerprint,cloudpath,remote_sha1,sha1_file
+    from .cleanup_review import associate
+    seg=parts(row['local'])
+    if len(seg)<2 or seg[0] not in roots or Path(seg[-1]).suffix.lower() not in MEDIA_SUFFIXES:
+        raise CleanupBlocked('仅支持批准的影音目录及文件')
+    target=safe_local(g.root,row['local']);fp=fingerprint(target)
+    if list(fp)!=json.loads(row['local_fp']) or not re.fullmatch('[0-9a-f]{40}',row['sha1']):
+        raise CleanupBlocked('本地文件或核验证据已变化')
+    cp=cloudpath(g.prefix,row['cloud'])
+    if row['cloud_path']!=cp or row['cloud_base']!=g.ol.base:
+        raise CleanupBlocked('云端账户或路径已变化')
+    remote=g.ol.get(cp)
+    if remote.get('is_dir') is not False or remote.get('size')!=fp[2] or remote_sha1(remote)!=row['sha1']:
+        raise CleanupBlocked('云端SHA-1或大小不符')
+    if fp[:2] in qb['inodes']:raise CleanupBlocked('QB仍引用该inode')
+    before,aliases=locate_all([g.root/x for x in roots],target)
+    if before!=fp:raise CleanupBlocked('本地状态变化')
+    if any(p.suffix.lower() not in MEDIA_SUFFIXES for p in aliases):
+        raise CleanupBlocked('存在非影音硬链接')
+    strm=associate(g,row['cloud'],g.settings['STRM_SCAN_DIR'])
+    if not strm['complete'] or not strm['matches']:raise CleanupBlocked('未完整确认对应STRM')
+    if full_hash and sha1_file(target)!=row['sha1']:raise CleanupBlocked('本地SHA-1变化')
+    if fingerprint(target)!=fp:raise CleanupBlocked('本地状态变化')
+    return {'id':row['id'],'local':row['local'],'cloud':row['cloud'],'fp':list(fp),
+            'paths':[p.relative_to(g.root).as_posix() for p in aliases],
+            'strm':strm['matches'],'bytes':fp[2],'state':'candidate'}
+
+def preview(g,ids,db,*,fresh=False,full_hash=False):
+    from .qb_index import get
+    from .gateway import log_safe_failure
+    rows=select_rows(db,ids);roots=[x for x in ROOTS if (g.root/x).is_dir()]
+    qb=get(g.settings,fresh=fresh)
+    results=[];seen=set()
+    for row in rows:
+        try:
+            item=check(g,row,roots,qb,full_hash=full_hash)
+            inode=tuple(item['fp'][:2])
+            if inode in seen:raise CleanupBlocked('同inode已有候选项，避免重复移动')
+            seen.add(inode);results.append(item)
+        except CleanupBlocked as exc:results.append({'id':row['id'],'local':row['local'],'state':'blocked','detail':str(exc)})
+        except Exception as exc:
+            log_safe_failure('batch-cleanup',exc)
+            results.append({'id':row['id'],'local':row['local'],'state':'blocked','detail':'核验失败，查看日志'})
+    return results
+
+def rename_no_replace(src,dst):
+    # Linux atomic rename, no copy fallback and no replacement of an existing entry.
+    fn=ctypes.CDLL(None,use_errno=True).renameat2
+    fn.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    fn.restype=ctypes.c_int
+    a=open_parent(src)
+    try:
+        b=open_parent(dst)
+        try:
+            if fn(a,os.fsencode(src.name),b,os.fsencode(dst.name),1):
+                code=ctypes.get_errno()
+                raise OSError(code,os.strerror(code))
+            os.fsync(a);os.fsync(b)
+        finally:os.close(b)
+    finally:os.close(a)
+
+def safe_dir(p):
+    p=Path(p)
+    if p.resolve(strict=True)!=p or not p.is_dir():raise CleanupBlocked('隔离目录无效')
+    return p
+
+def private_dir(p):
+    p.mkdir(mode=0o700,exist_ok=True)
+    safe_dir(p)
+    st=p.stat()
+    if st.st_uid!=os.geteuid() or st.st_mode & 0o077:raise CleanupBlocked('隔离目录须为当前用户独占0700')
+
+def move_batch(g,ids,db,*,writers_paused,playback_confirmed):
+    from .gateway import safe_local,fingerprint
+    from .qb_index import get
+    if not writers_paused or not playback_confirmed:
+        raise CleanupBlocked('须暂停相关写入并确认云端播放抽检')
+    # The CLI must be run with gateway stopped and with no competing writers.
+    results=preview(g,ids,db,fresh=True,full_hash=True)
+    good=[x for x in results if x['state']=='candidate']
+    if not good or len(good)!=len(results):raise CleanupBlocked('存在未通过项；整批未移动，请缩小范围')
+    root=safe_dir(g.root);q=root/'.nas115-isolation'
+    private_dir(q)
+    ident=secrets.token_hex(12);folder=q/ident;private_dir(folder)
+    journal=folder/'manifest.json'
+    plan={'version':1,'id':ident,'state':'moving','items':good,'moves':[]}
+    for item in good:
+        for rel in item['paths']:
+            src=safe_local(root,rel)
+            dest=folder/'files'/rel
+            dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            safe_dir(dest.parent)
+            if fingerprint(src)!=tuple(item['fp']) or src.stat().st_dev!=dest.parent.stat().st_dev:
+                raise CleanupBlocked('文件变化或不在同一文件系统')
+            plan['moves'].append({'src':rel,'dst':dest.relative_to(folder).as_posix(),'fp':item['fp'],'state':'pending'})
+    durable_save(journal,plan)
+    try:
+        qb=get(g.settings,fresh=True)
+        for item in good:
+            # Refresh QB before moving, never authorize execution using preview cache.
+            if tuple(item['fp'][:2]) in qb['inodes'] or host_open_handles(tuple(item['fp'])):
+                raise CleanupBlocked('存在QB引用或打开句柄')
+        for move in plan['moves']:
+            src=safe_local(root,move['src']);dst=folder/move['dst']
+            fp=fingerprint(src);expected=tuple(move['fp'])
+            # rename changes ctime of all hardlinks, preserve dev/ino/size/mtime/nlink.
+            if fp[:4]!=expected[:4] or fp[-1]!=expected[-1]:raise CleanupBlocked('隔离前文件状态变化')
+            move['state']='moving';durable_save(journal,plan)
+            rename_no_replace(src,dst)
+            move['state']='isolated';durable_save(journal,plan)
+        plan['state']='isolated';durable_save(journal,plan)
+    except BaseException:
+        plan['state']='interrupted';durable_save(journal,plan)
+        raise
+    return {'id':ident,'state':'isolated','files':len(plan['moves']),'released_bytes':0}
+
+def restore(root,ident,*,writers_paused):
+    from .gateway import safe_local,fingerprint,parts
+    if not writers_paused or not ID.fullmatch(ident):raise CleanupBlocked('恢复须暂停相关写入并指定批次编号')
+    root=safe_dir(root);folder=safe_local(root,'.nas115-isolation/'+ident)
+    safe_dir(folder)
+    path=folder/'manifest.json'
+    if path.is_symlink():raise CleanupBlocked('隔离记录异常')
+    plan=json.loads(path.read_text())
+    if plan.get('version')!=1 or plan.get('id')!=ident:raise CleanupBlocked('隔离记录异常')
+    for move in reversed(plan['moves']):
+        rel=move['src'];seg=parts(rel)
+        if len(seg)<2 or seg[0] not in ROOTS or move['dst']!='files/'+rel:raise CleanupBlocked('隔离路径异常')
+        src=safe_local(root,rel);dst=safe_local(folder,move['dst'])
+        expected=tuple(move['fp'])
+        if src.exists() and not dst.exists() and fingerprint(src)[:4]==expected[:4]:
+            move['state']='restored';durable_save(path,plan);continue
+        if src.exists() or src.is_symlink() or not dst.exists() or fingerprint(dst)[:4]!=expected[:4] or fingerprint(dst)[-1]!=expected[-1]:
+            raise CleanupBlocked('原位置已占用、隔离文件变化或中断状态不明；禁止覆盖')
+        safe_dir(src.parent)
+        move['state']='restoring';durable_save(path,plan)
+        rename_no_replace(dst,src)
+        move['state']='restored';durable_save(path,plan)
+    plan['state']='restored';durable_save(path,plan)
+    return {'id':ident,'state':'restored'}
+
+def context(root,db):
+    from . import settings
+    from .pan_tokens import Tokens
+    from .direct115 import NativeCloud
+    p=Path(db);cfg=settings.load(p.with_name('service-settings.json'))
+    state=Tokens(p.with_name('pan115-tokens.json')).state(cfg['PAN115_ACCESS_TOKEN'],cfg['PAN115_REFRESH_TOKEN'])
+    if state['pending'] or not state['access'] or (state['expires'] and state['expires']<=time.time()+60):
+        raise CleanupBlocked('授权不可用；须先用原网关恢复授权，隔离工具不会刷新')
+    cfg={**cfg,'PAN115_ACCESS_TOKEN':state['access'],'PAN115_REFRESH_TOKEN':''}
+    mapped=Path(cfg['QB_MOUNT_PREFIX'])
+    if cfg['QB_MOUNT_PREFIX'] and mapped.is_relative_to('/media'):
+        cfg['QB_MOUNT_PREFIX']=str(root/mapped.relative_to('/media'))
+    return SimpleNamespace(root=root,prefix=cfg['CLOUD_PREFIX'],ol=NativeCloud(cfg),settings=cfg)
+
+def main():
+    p=argparse.ArgumentParser(description='批量核验与可恢复隔离；不会永久删除')
+    p.add_argument('action',choices=['preview','isolate','restore'])
+    p.add_argument('ids',nargs='+')
+    p.add_argument('--root',type=Path,default=Path('/work'))
+    p.add_argument('--db',type=Path,default=Path('/data/jobs.sqlite'))
+    p.add_argument('--writers-paused',action='store_true')
+    p.add_argument('--playback-confirmed',action='store_true')
+    a=p.parse_args()
+    try:
+        if a.action=='restore':
+            if len(a.ids)!=1:raise ValueError('恢复须指定一个隔离批次')
+            result=restore(a.root,a.ids[0],writers_paused=a.writers_paused)
+        else:
+            g=context(safe_dir(a.root),a.db)
+            if a.action=='preview':result=preview(g,a.ids,a.db,fresh=True)
+            else:result=move_batch(g,a.ids,a.db,writers_paused=a.writers_paused,playback_confirmed=a.playback_confirmed)
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+    except (CleanupBlocked,ValueError,OSError) as exc:
+        from .gateway import log_safe_failure
+        log_safe_failure('isolation-cli',exc)
+        raise SystemExit(str(exc) if type(exc) is CleanupBlocked else '隔离操作未完成；保留记录及文件，勿盲目重试') from None
+
+if __name__=='__main__':main()

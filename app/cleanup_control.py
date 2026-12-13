@@ -35,5 +35,5 @@ def install(app,auth,mutation):
     @router.post('/prepare',dependencies=[Depends(mutation)],status_code=202)
     def prepare(data:Prepare): return change({'action':'prepare','job':data.job})
     @router.post('/execute',dependencies=[Depends(mutation)],status_code=202)
-    def execute(data:Execute): return change({'action':'execute',**data.model_dump()})
+    def execute(data:Execute): raise HTTPException(410,'永久删除入口已退役；请使用批量隔离与人工清理')
     app.include_router(router)

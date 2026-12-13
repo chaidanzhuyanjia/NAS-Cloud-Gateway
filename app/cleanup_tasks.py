@@ -161,7 +161,8 @@ class CleanupTasks:
             self.write({**record,'state':'blocked','detail':'清理预览未通过；请检查迁移记录、宿主机目录映射及文件状态'})
 
     def execute(self, ident, *, confirmed, playback_confirmed, writers_paused):
-        if not (confirmed and playback_confirmed and writers_paused): raise CleanupBlocked('请确认路径、实际云端播放及相关写入已暂停')
+        raise CleanupBlocked('永久删除入口已退役；请使用批量隔离与人工清理')
+        # Historical implementation retained for compatibility review only.
         if self.config.get('cleanup_enabled') is not True: raise CleanupBlocked('宿主机尚未启用生产清理')
         with self.lock:
             record=self.get(ident)

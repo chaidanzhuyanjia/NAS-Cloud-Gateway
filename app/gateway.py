@@ -140,6 +140,7 @@ class Gateway:
     def run(self,i,j):
         with self.queue_condition:
             while self.store.paused() and not self.stopping:
+                if not self.store.is_queued(i):return
                 self.queue_condition.wait(timeout=1)
             if self.stopping or not self.store.claim(i):return
         try:
@@ -197,30 +198,8 @@ class Gateway:
 
 # qBittorrent guard: read-only, checks all torrents, not only actively seeding.
 def qb_guard(p, config=None):
-    get = config.get if config is not None else env
-    base=get('QB_URL').rstrip('/'); hostprefix=get('QB_PATH_PREFIX'); mountprefix=get('QB_MOUNT_PREFIX')
-    if not all((base,hostprefix,mountprefix,get('QB_USERNAME'),get('QB_PASSWORD'))): return 'qBittorrent 未配置；禁止清理'
-    try:
-        with httpx.Client(timeout=30,follow_redirects=False,trust_env=False) as c:
-            r=c.post(base+'/api/v2/auth/login',data={'username':get('QB_USERNAME'),'password':get('QB_PASSWORD')},headers={'Referer':base+'/'}); r.raise_for_status()
-            if r.text.strip()!='Ok.': raise ValueError()
-            r=c.get(base+'/api/v2/torrents/info'); r.raise_for_status(); ts=r.json()
-            if not isinstance(ts,list): raise ValueError()
-            fp=fingerprint(p)
-            for t in ts:
-                save=PurePosixPath(t['save_path']); content=PurePosixPath(t['content_path']); prefix=PurePosixPath(hostprefix)
-                r=c.get(base+'/api/v2/torrents/files',params={'hash':t['hash']}); r.raise_for_status(); files=r.json()
-                if not isinstance(files,list) or not files: raise ValueError()
-                # qBittorrent names are relative to save_path. Reject unknown mapping.
-                for f in files:
-                    rel=parts(f['name']); raw=save.joinpath(*rel)
-                    if not raw.is_relative_to(prefix) or not content.is_relative_to(prefix): return '存在未映射做种目录；禁止清理'
-                    q=safe_local(mountprefix,str(raw.relative_to(prefix)))
-                    if not q.exists(): return '做种文件路径未确认；禁止清理'
-                    if q.samefile(p): return 'qBittorrent 任务仍引用该文件；禁止清理'
-            if fingerprint(p)!=fp: return '文件状态变化；禁止清理'
-            return '当前任务列表未发现同 inode；仍需 STRM、打开句柄及完整路径验证'
-    except Exception: return 'qBittorrent 检查失败；禁止清理'
+    from .qb_index import guard
+    return guard(p,dict(os.environ) if config is None else config)
 
 def make_cloud(values,tokens=None):
     from .direct115 import NativeCloud
@@ -380,6 +359,15 @@ def preview(req:Request,path:str):
     g=req.app.state.g; p=safe_local(g.root,path); fp=fingerprint(p); st=p.stat()
     return {'size':st.st_size,'allocated_bytes':st.st_blocks*512 if hasattr(st,'st_blocks') else None,'inode':fp[1],'hardlinks':fp[-1],'qb':qb_guard(p,g.settings),'can_delete':False,'reason':'本版本不执行删除；需完成 STRM 对应关系、全部硬链接及真实群晖验收'}
 
+
+class BatchReview(BaseModel):
+    ids: list[str] = Field(min_length=1,max_length=50)
+
+@app.post('/api/cleanup-batch-preview',dependencies=[Depends(auth),Depends(mutation)])
+def cleanup_batch(req:Request,b:BatchReview):
+    from .batch_cleanup import preview
+    g=req.app.state.g
+    return {'rows':preview(g,b.ids,g.store.path),'can_delete':False}
 
 @app.get('/api/cleanup-review',dependencies=[Depends(auth)])
 def cleanup_review(req:Request,local:str,cloud:str):

@@ -93,6 +93,10 @@ class JobStore:
             c.execute('insert or replace into preid_cache values(?,?,?)',(key,digest,time.time()))
             c.execute('delete from preid_cache where fp in (select fp from preid_cache order by updated desc limit -1 offset 20000)')
 
+    def is_queued(self,ident):
+        with closing(self.db()) as c:
+            return c.execute("select 1 from jobs where id=? and state='queued'",(ident,)).fetchone() is not None
+
     def paused(self):
         with closing(self.db()) as c:
             return bool(c.execute('select paused from queue_control where id=1').fetchone()[0])
