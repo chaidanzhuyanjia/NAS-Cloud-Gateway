@@ -1,5 +1,7 @@
 # NAS Cloud Gateway
 
+> 当前范围（2026-12-13）：CineNAS TV 仅使用既有 Emby 接入，不再专门适配本项目的直接 WebDAV/115 接入，也不以其编译或电视专项验收为发布条件。保留已提交的历史代码、网关通用 WebDAV 及 Emby 8099/MoviePilot 影视链路。以下旧轮次说明以本范围调整为准。
+
 个人群晖云端网关 · 第一轮可运行源码。独立服务，不改现有 Emby 8096/8099、MoviePilot、Immich 或下载器。默认只读挂载专用影视/音乐目录，绝不挂载整个 Volume1 或个人照片目录。
 
 ## 已实现
@@ -23,7 +25,7 @@
 
 ## 后续集成
 - 保留 MoviePilot 生成 STRM；需要核实实际插件配置和 STRM 格式才能建立可验证的精确路径映射，禁止仅按文件名关联。
-- 自研音乐 App / CineNAS TV：可使用 `/api/list` 和 `/download?source=cloud&path=...` 接入。应用需要安全保存认证、处理跨域跳转时不携带 NAS 认证头，重新请求过期链接，并实测格式/Range。尚未修改两仓源码。
+- 自研音乐 App：保留现有 Audio Station 唯一在线音乐源架构，不恢复废弃 WebDAV 音乐接入。CineNAS TV 沿用 Emby，不再要求网关专门适配。
 - Audio Station、File Station、Synology Drive：先使用独立云端文件入口；原生接口改造待实际设备和协议验证，未实现。
 - DSM 桌面独立快捷方式：先以 DSM HTTPS 入口验证，未安装原生套件。
 - 实际硬链接清理：必须完成云端校验、STRM 文件对应关系、真实播放、全部 inode 路径、做种状态及文件占用验证后，再实现带单独确认的清理。当前没有删除 API，默认媒体只读。
