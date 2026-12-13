@@ -4,6 +4,7 @@ let migrationDestination = null, migrationPreview = null, migrationGeneration = 
 let migrationModes = {loaded:false,upload:false,rapid:false}, migrationBusy = false;
 let modeGeneration=0, planPage=0, selectionPage=0, localPage=0, fileQuery='', pickerKind='source', savedSourcePath='';
 let pickerRows=[], pickerReady=false, pickerTotal=0, pickerSequence=0, previousRequest='', modeChosen=false;
+const PICKER_SIZE=24;
 const leaf=p=>String(p).split('/').filter(Boolean).pop()||'根目录';
 function shortName(p){
     const n=leaf(p).replace(/\s*\[tmdbid=\d+\]/ig,'');
@@ -96,22 +97,42 @@ function setPicker(kind){
     page=1;localPage=0;fileQuery='';previousRequest='';show('files');
 }
 function filteredPicker(){return pickerRows.filter(x=>x.name.toLocaleLowerCase().includes(fileQuery.toLocaleLowerCase())&&(pickerKind!=='target'||x.is_dir))}
+function openFolder(full){path=full;page=1;localPage=0;fileQuery='';refresh()}
 function renderPickerRows(){
     const rows=filteredPicker(),list=$('entries');list.replaceChildren();
-    const shown=source==='local'?rows.slice(localPage*50,localPage*50+50):rows;
+    localPage=Math.min(localPage,Math.max(0,Math.ceil(rows.length/PICKER_SIZE)-1));
+    const shown=rows.slice(localPage*PICKER_SIZE,(localPage+1)*PICKER_SIZE);
     for(const x of shown){
-        const full=[path,x.name].filter(Boolean).join('/'),tr=list.insertRow();
-        const label=nameDetail(full,x.is_dir?'文件夹':fmt(x.size));
-        if(x.is_dir){const b=button('▸ '+shortName(full),()=>{path=full;page=1;localPage=0;fileQuery='';refresh()});b.className='folderName';label.querySelector('.fileTitle').replaceWith(b)}
-        cell(tr,label);const a=cell(tr,'');a.className='fileActions';
-        if(pickerKind==='source')a.append(migrationControl(full));else if(x.is_dir){const b=button('打开',()=>{path=full;page=1;localPage=0;fileQuery='';refresh()});a.append(b)}
+        const full=[path,x.name].filter(Boolean).join('/');
+        const selected=migrationSources.has(full),included=[...migrationSources].some(p=>full.startsWith(p+'/'));
+        const tile=node('div','fileTile'+(selected||included?' isSelected':''));
+        const main=button('',()=>x.is_dir?openFolder(full):toggleSource(full));main.className='tileMain';
+        main.title=full;main.setAttribute('aria-label',(x.is_dir?'打开 ':'选择 ')+x.name);
+        const art=node('span',x.is_dir?'folderIcon':'documentIcon');art.setAttribute('aria-hidden','true');
+        const name=node('span','tileName',shortName(full));main.append(art,name);
+        if(!x.is_dir)main.append(node('small','tileSize',fmt(x.size)));
+        tile.append(main);
+        if(pickerKind==='source'){
+            const check=migrationControl(full);check.className='tileCheck';
+            check.textContent=selected||included?'✓':'+';check.title=selected?'取消选择':included?'已包含':'选择迁移';
+            tile.append(check);
+        }
+        list.append(tile);
     }
-    if(!shown.length){const tr=list.insertRow(),td=cell(tr,pickerReady?'没有符合条件的项目':'正在读取…');td.colSpan=2}
-    $('page').textContent=source==='local'?'共 '+rows.length+' 项 · '+(localPage+1)+' / '+Math.max(1,Math.ceil(rows.length/50)):'第 '+page+' 页 · 搜索本页';
-    $('prev').disabled=!pickerReady||(source==='local'?localPage===0:page===1);
-    $('next').disabled=!pickerReady||(source==='local'?(localPage+1)*50>=rows.length:page*100>=pickerTotal);
+    if(!shown.length){
+        const empty=node('div','pickerEmpty',!pickerReady?'正在读取…':fileQuery?'没有匹配结果':source==='local'?'当前目录没有可迁移文件':'当前目录没有子文件夹');
+        if(pickerReady&&!fileQuery&&source==='local'){
+            empty.append(node('small','','若群晖中实际存在文件，请检查媒体目录挂载。'));
+            empty.append(button('检查挂载',()=>{show('status');$('checkMounts').click()}));
+        }
+        list.append(empty);
+    }
+    const pages=Math.max(1,Math.ceil(rows.length/PICKER_SIZE));
+    $('page').textContent=source==='local'?'共 '+rows.length+' 项 · '+(localPage+1)+' / '+pages:'云端第 '+page+' 页 · '+(localPage+1)+' / '+pages;
+    $('prev').disabled=!pickerReady||(localPage===0&&(source==='local'||page===1));
+    $('next').disabled=!pickerReady||((localPage+1)*PICKER_SIZE>=rows.length&&(source==='local'||page*100>=pickerTotal));
     $('selectPage').hidden=pickerKind!=='source';$('selectPage').disabled=!pickerReady||!shown.length||migrationBusy;
-    $('selectPage').textContent=shown.length&&shown.every(x=>migrationSources.has([path,x.name].filter(Boolean).join('/')))?'取消本页全选':'全选本页';
+    $('selectPage').textContent=shown.length&&shown.every(x=>migrationSources.has([path,x.name].filter(Boolean).join('/')))?'取消全选':'全选本页';
     $('chooseDestination').disabled=!pickerReady||migrationBusy;
 }
 async function pickerFiles(){
@@ -128,7 +149,7 @@ async function pickerFiles(){
         const d=await api('/api/list?'+query(s,p)+'&page='+pg);
         if(n!==pickerSequence||tab!=='files'||source!==s||path!==p||page!==pg)return;
         pickerRows=d.content||[];pickerTotal=typeof d.total==='number'?d.total:pickerRows.length;pickerReady=true;renderPickerRows();
-    }catch(e){if(n===pickerSequence&&tab==='files'){$('page').textContent='读取失败';$('entries').replaceChildren();const td=cell($('entries').insertRow(),'读取失败，请刷新重试');td.colSpan=2;error(e)}}
+    }catch(e){if(n===pickerSequence&&tab==='files'){$('page').textContent='读取失败';$('entries').replaceChildren();$('entries').append(node('div','pickerEmpty','读取失败，请刷新重试'));error(e)}}
     finally{if(n===pickerSequence)$('entries').removeAttribute('aria-busy')}
 }
 let jobsLoading=false,lastJobSignature='';
@@ -170,11 +191,11 @@ function initMigration(){
     $('local').onclick=()=>setPicker('source');$('cloud').onclick=()=>setPicker('target');
     $('up').onclick=()=>{if(!path)return;path=path.split('/').slice(0,-1).join('/');page=1;localPage=0;fileQuery='';refresh()};
     $('fileSearch').oninput=()=>{fileQuery=$('fileSearch').value.trim();localPage=0;renderPickerRows()};
-    $('prev').onclick=()=>{if(source==='local'){localPage=Math.max(0,localPage-1);renderPickerRows()}else{page=Math.max(1,page-1);refresh()}};
-    $('next').onclick=()=>{if(source==='local'){localPage++;renderPickerRows()}else{page++;refresh()}};
+    $('prev').onclick=()=>{if(localPage>0){localPage--;renderPickerRows()}else if(source==='cloud'&&page>1){page--;refresh()}};
+    $('next').onclick=()=>{if((localPage+1)*PICKER_SIZE<filteredPicker().length){localPage++;renderPickerRows()}else if(source==='cloud'&&page*100<pickerTotal){page++;refresh()}};
     $('selectPage').onclick=()=>{
         if(!pickerReady||migrationBusy)return;
-        const all=filteredPicker().slice(localPage*50,localPage*50+50).map(x=>[path,x.name].filter(Boolean).join('/'));
+        const all=filteredPicker().slice(localPage*PICKER_SIZE,(localPage+1)*PICKER_SIZE).map(x=>[path,x.name].filter(Boolean).join('/'));
         const remove=all.every(x=>migrationSources.has(x));
         for(const p of all){if(remove)migrationSources.delete(p);else if(![...migrationSources].some(x=>p.startsWith(x+'/'))){for(const x of [...migrationSources])if(x.startsWith(p+'/'))migrationSources.delete(x);migrationSources.add(p)}}
         selectionChanged();

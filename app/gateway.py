@@ -135,7 +135,7 @@ class Gateway:
         p=safe_local(self.root,path)
         out=[]
         for x in sorted(p.iterdir(),key=lambda x:(not x.is_dir(),x.name.casefold())):
-            if x.is_symlink() or 'immich' in x.name.casefold(): continue
+            if x.is_symlink() or x.name.casefold() in ('@eadir','#recycle','@tmp','.snapshot') or 'immich' in x.name.casefold(): continue
             st=x.stat()
             if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)): continue
             out.append({'name':x.name,'is_dir':x.is_dir(),'size':st.st_size,'links':st.st_nlink})
