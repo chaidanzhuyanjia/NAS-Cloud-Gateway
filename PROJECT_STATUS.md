@@ -2,6 +2,8 @@
 
 ## 当前有效状态（优先于下方历史记录）
 
+- 第十轮（基线 065b3e26ece9742a05bc6cd8af3b8114b319e1d9）：新增115原生仅秒传模式、指定区间二次SHA-1、未命中不发送内容、异常结果复核；现有迁移队列与网页配置接入。新增基于实际接口URL和原生元数据交叉核验的MoviePilot Pickcode自动关联。65/65 Python联合测试通过，compileall、Node语法检查通过；本轮真实115/Emby/浏览器/Docker/NAS未执行。原生模式需有效的115 OAuth Access Token 与同一账号实际CID，不自动提取OpenList凭证；未实现自动刷新。仍需安全删除、实际流量控制、客户端深度接入和完整发布验收，保持现有部署不变。
+
 - 权威开发分支：dev/deployment-diagnostics，当前 HEAD；已测试源码基线 c1568208105d938a533af6b72325ca3b79df5ad8，本次仅新增已运行的浏览器测试脚本及发布验收记录。main 未修改。
 - 用户要求全量开发及发布准备完成后统一部署，不逐轮升级。此阶段不动群晖现有容器、MoviePilot、Emby 8099、OpenList；不接入 Immich，不使用 GitHub Actions。
 - 第九轮实际验证：60/60 Python 联合测试、compileall、Node 语法检查、离线 Chromium 桌面与移动尺寸交互通过。浏览器脚本 tools/browser_smoke.py（需要 Playwright 与 Chromium，项目根目录执行 python -m tools.browser_smoke）。ASGI TestClient + 模拟云端，不等于真实网络浏览器验收。实际 HTTP 导航被开发环境管理策略阻止。DSM SPK 离线构建通过，不等于安装成功。未执行真实 Docker 构建或本轮实机测试。

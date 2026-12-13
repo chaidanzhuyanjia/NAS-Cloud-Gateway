@@ -107,3 +107,7 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 网页设置新增网关发送速率（默认1000 kbps，局域网请求输入节流）；这不保证 OpenList 二次缓存后上传或整机公网流量。tools/egress_limit.py 支持宿主机 HTB 限速方案规划、显式 apply 和 status，使用管理员明确选择的出口接口、LAN CIDR 及真实链路速率，代理端点优先限速。仅支持无自定义根 qdisc 的适用 Linux 网卡，拒绝覆盖现有策略；设置失败尝试删除本工具的 qdisc。DSM tc/flower/HTB 支持、IPv6/多网卡/旁路由真实路径、实际 WAN/LAN 吞吐、掉电恢复均未验证，禁止直接用于生产。Web 服务不获 root 或 Docker socket 权限，不自动执行宿主机限速。只有完成独立实测才能启用上传。
 
 本地浏览器回归工具采用离线 Chromium DOM 与真实 ASGI TestClient、模拟 OpenList；实际 HTTP 导航在当前环境被管理员策略阻止，不能代表 HTTPS、真实 NAS、真实115或浏览器缓存行为验收。改进目录加载状态、来源选中样式、迁移预览失效处理、清理结果隔离及移动端表单排版。
+
+## 115原生仅秒传与MoviePilot Pickcode
+
+新增独立 rapid 任务，使用115开放平台 /open/upload/init，提交完整SHA-1、头128KiB SHA-1、大小和目标CID；状态6/7/8按服务端指定包含端点区间计算二次哈希，状态2为原生命中，状态1明确停止，不获取OSS token、不传文件内容、不自动改普通上传。异常只重新查询目标。Native /open/ufile/files 分页和OpenList目录交叉核验，成功后再查询两边文件大小与明确SHA-1。网页可选填同一115账号的有效OAuth Access Token（不是OpenList Token）、与挂载一致的根CID及实际MoviePilot redirect_url完整地址；不额外建账号。当前凭证不会自动刷新或从OpenList提取，目录名称一致不是账号身份的充分证明，必须正确配置同一账号和CID；目标子目录须先存在，不做跨账号猜测。Pickcode须与原生文件元数据和OpenList一致才匹配配置的精确MoviePilot跳转接口，不读取STRM内URL、不回显提取码或签名。参考 https://github.com/OpenListTeam/115-sdk-go/blob/main/upload.go 和 https://github.com/OpenListTeam/115-sdk-go/blob/main/fs.go ，以及 https://github.com/jxxghp/MoviePilot/issues/5458 。未执行真实115、实际MoviePilot/Emby或公网测试。现有上传和删除策略保持。

@@ -27,10 +27,13 @@ def excluded(name):
 
 def build_plan(g, data):
     from .gateway import parts, safe_local, fingerprint, cloudpath
-    if data.mode not in ('verify', 'upload'):
+    if data.mode not in ('verify', 'upload', 'rapid'):
         raise ValueError('未知迁移方式')
     if data.mode == 'upload' and not g.allow_upload:
         raise ValueError('当前上传未启用，请先验证公网出口限速')
+    if data.mode == 'rapid':
+        from .native115 import client_from
+        client_from(g)
     root = Path(g.root).resolve(strict=True)
     dest = parts(data.destination)
     if any(excluded(x) for x in dest):
@@ -91,7 +94,7 @@ def build_plan(g, data):
     return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
             'skipped': skipped, 'revision': revision, 'cloud_prefix': g.prefix,
             'mode': data.mode, 'upload_enabled': g.allow_upload,
-            'note': '仅预览路径和逻辑文件大小；上传任务可逐级创建目标子目录；核验任务不创建目录。未校验文件内容，未上传或删除。'}
+            'note': '仅预览路径和逻辑文件大小；普通上传可创建目标子目录；仅秒传和核验要求目标目录已存在。未校验文件内容，未上传或删除。'}
 
 
 def mount_status(root):

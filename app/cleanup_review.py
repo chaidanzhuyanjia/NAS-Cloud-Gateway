@@ -6,15 +6,16 @@ from .audit import inspect_links, inspect_strm
 from .migration_plan import excluded
 
 
-def find_strm(root, cloud, prefix, directory='STRM', limit=50000, seconds=8):
-    from .gateway import safe_local, parts
+def find_strm(root, cloud, prefix, directory='STRM', limit=50000, seconds=8, pickcode=None, endpoint=''):
+    from .gateway import safe_local, parts, fingerprint
+    from .native115 import moviepilot_pickcode
     if not parts(cloud):
         raise ValueError('云端文件路径不能为空')
     base = Path(root).resolve(strict=True)
     scan = safe_local(base, directory)
     result = {'matches': [], 'examined': 0, 'strm_count': 0, 'errors': 0,
               'truncated': False, 'complete': False, 'state': 'unconfigured'}
-    if not prefix or not scan.is_dir():
+    if not (prefix or (pickcode and endpoint)) or not scan.is_dir():
         return result
     stack = [scan]
     deadline = time.monotonic() + seconds
@@ -35,9 +36,16 @@ def find_strm(root, cloud, prefix, directory='STRM', limit=50000, seconds=8):
                         result['strm_count'] += 1
                         rel = str(Path(entry.path).relative_to(base))
                         try:
-                            if inspect_strm(base, rel, cloud, prefix)['state'] == 'path_matched':
-                                result['matches'].append(rel)
-                        except (ValueError, OSError):
+                            matched=bool(prefix and inspect_strm(base, rel, cloud, prefix)['state'] == 'path_matched')
+                            if not matched and pickcode and endpoint:
+                                file=safe_local(base,rel); fp=fingerprint(file)
+                                if fp[2]>16384: raise ValueError('STRM过大')
+                                with file.open('rb') as f: raw=f.read(16385)
+                                if len(raw)>16384 or fingerprint(file)!=fp: raise ValueError('STRM已变化')
+                                lines=[x.strip() for x in raw.decode('utf-8-sig').splitlines() if x.strip()]
+                                matched=len(lines)==1 and moviepilot_pickcode(lines[0],endpoint)==pickcode
+                            if matched: result['matches'].append(rel)
+                        except (ValueError, OSError, UnicodeError):
                             result['errors'] += 1
         except OSError:
             result['errors'] += 1
@@ -53,7 +61,21 @@ def review(g, local, cloud, strm_directory='STRM'):
     before = fingerprint(p)
     allocated = p.stat().st_blocks * 512
     links = inspect_links(g.root, p)
-    strm = find_strm(g.root, cloud, g.settings.get('STRM_URL_PREFIX',''), strm_directory)
+    pickcode=None; pickcode_status='未配置'
+    endpoint=g.settings.get('MP_STRM_ENDPOINT','')
+    if endpoint:
+        from .native115 import client_from, native_matches, PICK
+        from .gateway import cloudpath, remote_sha1
+        import httpx
+        try:
+            remote=g.ol.get(cloudpath(g.prefix,cloud)); row=client_from(g).find(cloud)
+            digest=remote_sha1(remote); code=row.get('pc','') if row else ''
+            if digest and native_matches(row,remote.get('size'),digest) and isinstance(code,str) and PICK.fullmatch(code):
+                pickcode=code; pickcode_status='原生元数据交叉核验一致'
+            else: pickcode_status='原生元数据不一致'
+        except (ValueError,OSError,httpx.HTTPError): pickcode_status='原生查询失败'
+    strm = find_strm(g.root, cloud, g.settings.get('STRM_URL_PREFIX',''), strm_directory,pickcode=pickcode,endpoint=endpoint)
+    strm['pickcode_status']=pickcode_status
     qb = qb_guard(p, g.settings)
     unchanged = fingerprint(p) == before
     return {'links': links, 'strm': strm, 'qb': qb, 'unchanged': unchanged,

@@ -11,8 +11,9 @@ DEFAULTS = {
     'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
     'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'UPLOAD_RATE_KBPS': '1000', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
     'QB_PATH_PREFIX': '', 'QB_MOUNT_PREFIX': '',
+    'PAN115_ACCESS_TOKEN': '', 'PAN115_ROOT_CID': '', 'MP_STRM_ENDPOINT': '',
 }
-SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD'}
+SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD', 'PAN115_ACCESS_TOKEN'}
 
 
 def validate(values):
@@ -22,7 +23,7 @@ def validate(values):
     for v in values.values():
         if not isinstance(v, str) or len(v) > 16384 or any(ord(c) < 32 for c in v):
             raise ValueError('配置字段格式错误')
-    for key in ('OPENLIST_URL', 'OPENLIST_PUBLIC_URL', 'EMBY_URL', 'STRM_URL_PREFIX', 'QB_URL'):
+    for key in ('OPENLIST_URL', 'OPENLIST_PUBLIC_URL', 'EMBY_URL', 'STRM_URL_PREFIX', 'QB_URL', 'MP_STRM_ENDPOINT'):
         v = values[key]
         if not v:
             continue
@@ -43,6 +44,11 @@ def validate(values):
     for host in values['CLOUD_HOSTS'].split(','):
         if host.strip() and not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', host.strip().lower()):
             raise ValueError('云端主机后缀格式错误')
+    cid=values['PAN115_ROOT_CID']
+    if cid and not re.fullmatch(r'[0-9]+',cid):
+        raise ValueError('115根目录CID必须是数字')
+    if values['MP_STRM_ENDPOINT'] and not urlsplit(values['MP_STRM_ENDPOINT']).path.endswith('/redirect_url'):
+        raise ValueError('请填写MoviePilot的redirect_url完整接口地址')
     rate=values['UPLOAD_RATE_KBPS']
     if not rate.isascii() or not rate.isdecimal() or not 1<=int(rate)<=1000000:
         raise ValueError('请输入有效的网关发送速率（kbps）')

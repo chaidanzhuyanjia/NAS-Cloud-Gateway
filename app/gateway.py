@@ -9,6 +9,7 @@ from .traffic import Traffic, TrafficMiddleware
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
+from .native115 import run_rapid, client_from
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
@@ -114,8 +115,9 @@ class Gateway:
         self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock(); self.evidence=Evidence(store.path)
     def submit(self,jobs):
         for j in jobs:
-            if j.mode not in ('verify','upload'): raise ValueError('未知任务')
+            if j.mode not in ('verify','upload','rapid'): raise ValueError('未知任务')
             if j.mode=='upload' and not self.allow_upload: raise ValueError('上传未启用：先验证独立 OpenList 实际公网出口限速')
+            if j.mode=='rapid': client_from(self)
             p=safe_local(self.root,j.local); fingerprint(p); cp=cloudpath(self.prefix,j.cloud)
             if not parts(j.cloud): raise ValueError('云端文件路径不能为空')
         normalized=[Job(local='/'.join(parts(j.local)),cloud='/'.join(parts(j.cloud)),mode=j.mode) for j in jobs]
@@ -137,6 +139,9 @@ class Gateway:
             h=sha1_file(p,lambda n:progress('hashing',n))
             if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
             outcome='核验任务'
+            if j.mode=='rapid':
+                self.store.update(i,'uploading',0,size,'仅发送哈希及控制请求，不上传文件内容')
+                outcome=run_rapid(self,j.cloud,p,fp,h)
             if j.mode=='upload':
                 cp,exists=prepare_upload(self.ol,self.prefix,j.cloud,parts,allow_existing=True)
                 if fingerprint(p)!=fp: raise ValueError('本地文件已变化')

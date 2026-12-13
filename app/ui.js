@@ -14,8 +14,8 @@ $('locateLinks').onclick=async()=>{try{const d=await api('/api/diagnostics/links
 $('probe').onclick=async()=>{try{const d=await api('/api/diagnostics/cloud?'+new URLSearchParams({path:$('cloudProbe').value}));defs($('probeResult'),{'结果':d.detail,'路由':d.route||'未确认','候选域名':d.candidate_host||'—','协议':d.candidate_scheme||'—','额外请求头':d.requires_headers==null?'未检查':d.requires_headers?'需要':'不需要','配置提示':d.trust_candidate?'核实该域名确属云端服务后，可在网关设置中填入可信域名；不自动信任。':'—','目录条目':d.total??'—','文件大小':fmt(d.size),'有明确SHA-1':d.sha1_available==null?'未检查':d.sha1_available?'是':'否'});}catch(e){error(e)}};
 $('matchStrm').onclick=async()=>{try{const d=await api('/api/diagnostics/strm?'+new URLSearchParams({strm:$('strmPath').value,cloud:$('strmCloud').value}));defs($('strmResult'),{'结果':d.detail});}catch(e){error(e)}};
 
-const settingKeys=["OPENLIST_URL","OPENLIST_TOKEN","OPENLIST_PUBLIC_URL","CLOUD_PREFIX","CLOUD_HOSTS","EMBY_URL","STRM_URL_PREFIX","STRM_SCAN_DIR","UPLOAD_RATE_KBPS","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
-const secretKeys=['OPENLIST_TOKEN','QB_PASSWORD'];
+const settingKeys=["OPENLIST_URL","OPENLIST_TOKEN","OPENLIST_PUBLIC_URL","CLOUD_PREFIX","CLOUD_HOSTS","EMBY_URL","STRM_URL_PREFIX","STRM_SCAN_DIR","PAN115_ACCESS_TOKEN","PAN115_ROOT_CID","MP_STRM_ENDPOINT","UPLOAD_RATE_KBPS","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
+const secretKeys=['OPENLIST_TOKEN','QB_PASSWORD','PAN115_ACCESS_TOKEN'];
 let settingsGeneration=0;
 function renderSettings(d){
     for(const k of settingKeys){
@@ -79,7 +79,7 @@ $('runReview').onclick=async()=>{
     try{
         const d=await api('/api/cleanup-review?'+new URLSearchParams({local:$('cleanupPath').value,cloud:$('reviewCloud').value}));
         if(n!==cleanupGeneration||tab!=='cleanup')return;
-        defs($('reviewResult'),{'STRM匹配路径':d.strm.matches.join('；')||'未找到路径式匹配','STRM扫描状态':d.strm.state+(d.strm.complete?' · 完整':' · 未完整'),'硬链接路径':d.links.paths.join('；')||'无','全部链接已定位':d.links.all_links_located?'是':'否','做种检查':d.qb,'已分配块上限（非实测释放量）':fmt(d.potential_bytes),'实际释放空间':'未执行清理','说明':d.detail});
+        defs($('reviewResult'),{'STRM匹配路径':d.strm.matches.join('；')||'未找到路径式匹配','Pickcode核验':d.strm.pickcode_status||'未配置','STRM扫描状态':d.strm.state+(d.strm.complete?' · 完整':' · 未完整'),'硬链接路径':d.links.paths.join('；')||'无','全部链接已定位':d.links.all_links_located?'是':'否','做种检查':d.qb,'已分配块上限（非实测释放量）':fmt(d.potential_bytes),'实际释放空间':'未执行清理','说明':d.detail});
     }catch(e){error(e)}finally{b.disabled=false}
 };
 
