@@ -407,3 +407,6 @@ install_migration(app, auth, mutation)
 
 from .webdav import install as install_webdav
 install_webdav(app, auth)
+
+from .host_control import install as install_host_control
+install_host_control(app, auth, mutation)

@@ -25,7 +25,7 @@ function renderSettings(d){
     }
     defs($('deploymentSettings'),{'本地媒体根目录':d.media_root,'运行中的任务':d.active_jobs,'上传':d.upload_enabled?'已启用':'未启用','自动删除':'未启用'});
 }
-async function settings(){const n=++settingsGeneration;const [d,a,m]=await Promise.all([api('/api/settings'),api('/api/account'),api('/api/migration/mounts')]);if(n===settingsGeneration&&tab==='settings'){renderSettings(d);$('accountUsername').value=a.username;$('accountPassword').value='';$('mountChoices').replaceChildren();for(const x of m.directories){if(x.readable){const o=document.createElement('option');o.value=x.name;$('mountChoices').append(o)}}}}
+async function settings(){const n=++settingsGeneration;const [d,a,m]=await Promise.all([api('/api/settings'),api('/api/account'),api('/api/migration/mounts')]);if(n===settingsGeneration&&tab==='settings'){renderSettings(d);$('accountUsername').value=a.username;$('accountPassword').value='';$('mountChoices').replaceChildren();for(const x of m.directories){if(x.readable){const o=document.createElement('option');o.value=x.name;$('mountChoices').append(o)}}readEgress().catch(error)}}
 $('settingsForm').onsubmit=async e=>{
     e.preventDefault();++settingsGeneration;
     const b=$('saveSettings');b.disabled=true;notice();
@@ -93,3 +93,19 @@ $('accountForm').onsubmit=async e=>{
         $('accountPassword').value='';notice(d.detail+'。关闭当前页面后重新打开；若浏览器仍缓存旧账号，请使用无痕窗口。');
     }catch(e){error(e)}finally{b.disabled=false}
 };
+
+function renderEgress(d){
+    $('egressEnable').disabled=!d.available||d.active||d.foreign_policy;
+    $('egressDisable').disabled=!d.available||!d.active;
+    if(d.rate_kbps)$('egressRate').value=d.rate_kbps;
+    defs($('egressResult'),{'连接':d.available?'已连接':'未连接','网卡':d.interface||'—','本工具规则':d.active?'已安装':'未确认','局域网豁免':(d.lan||[]).join('；')||'—','代理流量':d.proxy?d.proxy.join(':'):'—','规则冲突':d.foreign_policy?'存在':'未发现','说明':d.detail});
+}
+async function readEgress(){renderEgress(await api('/api/egress'))}
+$('egressCheck').onclick=()=>readEgress().catch(error);
+async function changeEgress(action){
+    const rate=Number($('egressRate').value);if(action==='enable'&&(!Number.isInteger(rate)||rate<1))return notice('请输入有效速率');
+    if(!window.confirm(action==='enable'?'应用宿主机出口限速？可能影响公网连接。':'停用本工具的宿主机出口限速？'))return;
+    $('egressEnable').disabled=true;$('egressDisable').disabled=true;
+    try{const payload=action==='enable'?{action,rate_kbps:rate}:{action};renderEgress(await api('/api/egress',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(payload)}));}catch(e){error(e);await readEgress().catch(()=>{})}
+}
+$('egressEnable').onclick=()=>changeEgress('enable');$('egressDisable').onclick=()=>changeEgress('disable');
