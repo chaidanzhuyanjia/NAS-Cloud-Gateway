@@ -111,3 +111,5 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 ## 115原生仅秒传与MoviePilot Pickcode
 
 新增独立 rapid 任务，使用115开放平台 /open/upload/init，提交完整SHA-1、头128KiB SHA-1、大小和目标CID；状态6/7/8按服务端指定包含端点区间计算二次哈希，状态2为原生命中，状态1明确停止，不获取OSS token、不传文件内容、不自动改普通上传。异常只重新查询目标。Native /open/ufile/files 分页和OpenList目录交叉核验，成功后再查询两边文件大小与明确SHA-1。网页可选填同一115账号的有效OAuth Access Token（不是OpenList Token）、与挂载一致的根CID及实际MoviePilot redirect_url完整地址；不额外建账号。当前凭证不会自动刷新或从OpenList提取，目录名称一致不是账号身份的充分证明，必须正确配置同一账号和CID；目标子目录须先存在，不做跨账号猜测。Pickcode须与原生文件元数据和OpenList一致才匹配配置的精确MoviePilot跳转接口，不读取STRM内URL、不回显提取码或签名。参考 https://github.com/OpenListTeam/115-sdk-go/blob/main/upload.go 和 https://github.com/OpenListTeam/115-sdk-go/blob/main/fs.go ，以及 https://github.com/jxxghp/MoviePilot/issues/5458 。未执行真实115、实际MoviePilot/Emby或公网测试。现有上传和删除策略保持。
+
+宿主机清理底层 app/host_cleanup.py 仅作为独立执行原语；显式维护窗口与确认、完整硬链接、实时外部检查通过才执行。未接生产调用方、未开放网页删除。多文件unlink非原子事务，失败保留剩余链接并返回部分结果。statvfs差值仅为文件系统空闲块实际观察，非单文件独占释放量；受并行写入、Btrfs共享块和快照影响。
