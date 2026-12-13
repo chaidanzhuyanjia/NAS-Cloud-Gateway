@@ -9,7 +9,7 @@ import re
 DEFAULTS = {
     'CLOUD_BACKEND': '115',
     'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
-    'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'UPLOAD_RATE_KBPS': '1000', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
+    'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'UPLOAD_RATE_KBPS': '1000', 'UPLOAD_LIMIT_ENABLED': 'true', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
     'QB_PATH_PREFIX': '', 'QB_MOUNT_PREFIX': '',
     'EMBY_API_URL': '', 'EMBY_API_KEY': '', 'EMBY_STRM_PATH_PREFIX': '',
     'PAN115_ACCESS_TOKEN': '', 'PAN115_REFRESH_TOKEN': '', 'PAN115_ROOT_CID': '', 'MP_STRM_ENDPOINT': '',
@@ -52,6 +52,8 @@ def validate(values):
         raise ValueError('115根目录CID必须是数字')
     if values['MP_STRM_ENDPOINT'] and not urlsplit(values['MP_STRM_ENDPOINT']).path.endswith('/redirect_url'):
         raise ValueError('请填写MoviePilot的redirect_url完整接口地址')
+    if values['UPLOAD_LIMIT_ENABLED'] not in ('true','false'):
+        raise ValueError('上传限速开关格式错误')
     rate=values['UPLOAD_RATE_KBPS']
     if not rate.isascii() or not rate.isdecimal() or not 1<=int(rate)<=1000000:
         raise ValueError('请输入有效的网关发送速率（kbps）')

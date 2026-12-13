@@ -1,14 +1,35 @@
-"""Report the 115 direct upload payload cap; no host network changes."""
+"""Administrator-configured upload pacing; no host network changes."""
 from fastapi import APIRouter, Depends, Request
-from .direct115 import rate_bytes
+from pydantic import BaseModel, StrictBool, Field
+from .direct115 import configured_rate
+from . import settings
 
-def install(app, auth):
-    router = APIRouter(prefix='/api/egress', dependencies=[Depends(auth)])
+class LimitUpdate(BaseModel):
+    enabled: StrictBool
+    rate_kbps: int = Field(strict=True,ge=1,le=1000000)
+
+def report(g):
+    values=g.settings
+    rate=configured_rate(values)
+    return {'enabled':rate is not None,'configured_kbps':int(values['UPLOAD_RATE_KBPS']),
+            'rate_kib':None if rate is None else round(rate/1024,2),
+            'rate_kbps':None if rate is None else round(rate*8/1000,2),
+            'upload_allowed':g.allow_upload,'scope':'115-direct',
+            'detail':'保存后下一次开始的文件上传生效；当前正在上传的文件沿用原设置。'}
+
+def install(app,auth,mutation):
+    router=APIRouter(prefix='/api/egress',dependencies=[Depends(auth)])
     @router.get('')
-    def status(req: Request):
-        g=req.app.state.g
-        rate=rate_bytes(g.settings['UPLOAD_RATE_KBPS'])
-        return {'available':g.ol.ready(),'active':g.upload_enabled(),'scope':'115-direct',
-                'rate_kib':round(rate/1024,2),'rate_kbps':round(rate*8/1000,2),
-                'driver':'115 Open API → OSS','detail':'直连文件载荷限速；实际公网速率须实测'}
+    def status(req:Request):
+        return report(req.app.state.g)
+    @router.put('',dependencies=[Depends(mutation)])
+    def update(req:Request,data:LimitUpdate):
+        with req.app.state.config_lock:
+            g=req.app.state.g
+            values=settings.merge(g.settings,{'UPLOAD_LIMIT_ENABLED':'true' if data.enabled else 'false','UPLOAD_RATE_KBPS':str(data.rate_kbps)})
+            # Persist first. Do not reconstruct the cloud client, change authorization,
+            # or interrupt an OSS multipart session. Each upload snapshots its rate.
+            settings.save(req.app.state.settings_path,values)
+            g.settings=values
+            return report(g)
     app.include_router(router)

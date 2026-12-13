@@ -163,7 +163,9 @@ class Gateway:
                 self.require_upload()
                 self.store.update(i,'uploading',0,size)
                 try:
-                    outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125)
+                    from .direct115 import configured_rate
+                    rate=configured_rate(getattr(self,'settings',{}))
+                    outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
                 except (httpx.HTTPError,ValueError,OSError) as exc:
                     log_safe_failure('transfer',exc)
                     outcome='直连上传未确认，重新查询目标（不自动重传）'
@@ -261,7 +263,7 @@ def migration_script(): return FileResponse(Path(__file__).with_name('migration-
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':False,'cloud_configured':bool(g.ol.token),'cloud_backend':'115'}
+    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'upload_limit_enabled':g.settings.get('UPLOAD_LIMIT_ENABLED','true')=='true','egress_verified':False,'cloud_configured':bool(g.ol.token),'cloud_backend':'115'}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g
@@ -458,7 +460,7 @@ install_migration(app, auth, mutation)
 
 
 from .native_upload_limit import install as install_native_upload_limit
-install_native_upload_limit(app, auth)
+install_native_upload_limit(app, auth, mutation)
 
 @app.get('/api/diagnostics/playback',dependencies=[Depends(auth)])
 def diagnose_playback(req:Request,cloud:str):

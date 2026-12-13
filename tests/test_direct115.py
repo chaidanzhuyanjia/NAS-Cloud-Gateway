@@ -71,7 +71,9 @@ class Direct115Tests(unittest.TestCase):
         r=LimitedReader(io.BytesIO(b'abcdef'),6,3,progress.append,sleep=delays.append,clock=lambda:0)
         self.assertEqual(r.read(4),b'abcd');self.assertEqual(r.read(4),b'ef');self.assertEqual(r.read(),b'')
         self.assertEqual(progress,[4,6]);self.assertAlmostEqual(sum(delays),2)
-        self.assertEqual(rate_bytes(1000000),112*1024)
+        self.assertEqual(rate_bytes(1000),112*1024)
+        self.assertEqual(rate_bytes(2000),224*1024)
+        self.assertIsNone(rate_bytes(1000,False))
         self.assertEqual(endpoint_https('http://oss-cn-shenzhen.aliyuncs.com'),'https://oss-cn-shenzhen.aliyuncs.com')
         for url in ('https://evil.example','http://oss-cn-shenzhen.aliyuncs.com.evil.example','https://u:p@oss-cn-shenzhen.aliyuncs.com','https://oss-cn-shenzhen.aliyuncs.com/path'):
             with self.assertRaises(ValueError):endpoint_https(url)

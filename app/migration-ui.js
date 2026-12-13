@@ -28,7 +28,7 @@ function renderModes(){
         // Keep the user's chosen mode even if unavailable; never silently downgrade.
     }
     const mode=$('planMode').value;
-    $('modeHint').textContent=!migrationModes.loaded?'正在检查迁移服务…':mode==='upload'?(migrationModes.upload?'优先秒传；未命中时限速上传。':'自动迁移未启用，请在服务器启用上传或明确选择仅秒传。'):mode==='rapid'?(migrationModes.rapid?'自动创建目录，未命中时不发送文件内容。':'115授权尚未就绪。'):'只核验已存在的云端文件，不会迁移。';
+    $('modeHint').textContent=!migrationModes.loaded?'正在检查迁移服务…':mode==='upload'?(migrationModes.upload?'优先秒传；未命中时按上传设置传输。':'自动迁移未启用，请在服务器启用上传或明确选择仅秒传。'):mode==='rapid'?(migrationModes.rapid?'自动创建目录，未命中时不发送文件内容。':'115授权尚未就绪。'):'只核验已存在的云端文件，不会迁移。';
     $('modeCurrent').textContent=mode==='upload'?'自动迁移':mode==='rapid'?'仅秒传':'仅核验';
     $('submitPlan').textContent=mode==='verify'?'确认核验':mode==='rapid'?'确认秒传':'确认迁移';
     $('previewPlan').textContent=mode==='verify'?'检查核验计划':'检查迁移计划';

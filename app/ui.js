@@ -7,14 +7,14 @@ let jobOffset=0,jobGeneration=0;
 async function jobs(){}
 $('jobFilter').onchange=()=>{jobOffset=0;jobs().catch(error)};$('jobPrev').onclick=()=>{jobOffset=Math.max(0,jobOffset-50);jobs().catch(error)};$('jobNext').onclick=()=>{jobOffset+=50;jobs().catch(error)};
 function defs(el,data){el.replaceChildren();for(const [k,v] of Object.entries(data)){let dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=String(v);el.append(dt,dd)}}
-async function status(){const d=await api('/api/status');defs($('statusrows'),{'云端配置':d.cloud_configured?'已填写（非连通验证）':'未配置','普通上传':d.upload_enabled?'已启用（依赖出口验证）':'禁用','自动删除':'禁用','网关发送速率':d.gateway_upload_kbps+' kbps','连接方式':'115原生直连','原生限速验收':'载荷限制已配置，公网实测待完成'})}
+async function status(){const d=await api('/api/status');defs($('statusrows'),{'云端配置':d.cloud_configured?'已填写（非连通验证）':'未配置','普通上传':d.upload_enabled?'已启用（依赖出口验证）':'禁用','自动删除':'禁用','上传限速':d.upload_limit_enabled?(d.gateway_upload_kbps/1000)+' Mbps':'关闭','连接方式':'115原生直连','速率说明':'实际公网流量需实测'})}
 function refresh(){notice();return ({files,jobs,status,settings,cleanup:async()=>{}}[tab])().catch(error)}function show(t){tab=t;window.scrollTo(0,0);$('heading').textContent=names[t];for(const k of Object.keys(names))$(k).hidden=k!==t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.dataset.tab===t);if(t==='jobs')loadMigrationModes();refresh()}for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.tab);$('refresh').onclick=()=>{if(tab==='jobs')loadMigrationModes();return refresh()};for(const s of ['local','cloud'])$(s).onclick=()=>{source=s;path='';page=1;refresh()};$('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');page=1;refresh()};$('prev').onclick=()=>{page=Math.max(1,page-1);refresh()};$('next').onclick=()=>{page++;refresh()};$('submit').onclick=async()=>{notice();try{const rows=$('batch').value.split('\n').filter(s=>s.trim()).map(s=>{let a=s.split('\t');if(a.length!==2||!a[0]||!a[1])throw new Error('每行必须有两个路径，以 Tab 分隔');return {local:a[0],cloud:a[1],mode:$('mode').value}});$('submit').disabled=true;const r=await api('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({jobs:rows})});notice('已加入 '+r.ids.length+' 个任务');await jobs()}catch(e){error(e)}finally{$('submit').disabled=false}};$('inspect').onclick=async()=>{notice();try{const d=await api('/api/cleanup-preview?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('inspection'),{'文件大小':fmt(d.size),'已分配空间（不代表可释放量）':fmt(d.allocated_bytes),'inode':d.inode,'硬链接数':d.hardlinks,'做种检查':d.qb,'是否可删除':'否','原因':d.reason})}catch(e){error(e)}};setInterval(()=>{if(tab==='jobs')jobs().catch(error)},2000);
 
 $('locateLinks').onclick=async()=>{try{const d=await api('/api/diagnostics/links?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('linkInspection'),{'已找到路径':d.paths.join('；')||'无','预期链接数':d.expected,'扫描条目':d.examined,'扫描完整且全部定位':d.all_links_located?'是':'否','扫描中断':d.scan_truncated?'是':'否','扫描错误':d.scan_errors});}catch(e){error(e)}};
 $('probe').onclick=async()=>{try{const d=await api('/api/diagnostics/cloud?'+new URLSearchParams({path:$('cloudProbe').value}));defs($('probeResult'),{'结果':d.detail,'路由':d.route||'未确认','候选域名':d.candidate_host||'—','协议':d.candidate_scheme||'—','额外请求头':d.requires_headers==null?'未检查':d.requires_headers?'需要':'不需要','配置提示':d.trust_candidate?'核实该域名确属云端服务后，可在网关设置中填入可信域名；不自动信任。':'—','目录条目':d.total??'—','文件大小':fmt(d.size),'有明确SHA-1':d.sha1_available==null?'未检查':d.sha1_available?'是':'否'});}catch(e){error(e)}};
 $('matchStrm').onclick=async()=>{try{const d=await api('/api/diagnostics/strm?'+new URLSearchParams({strm:$('strmPath').value,cloud:$('strmCloud').value}));defs($('strmResult'),{'结果':d.detail});}catch(e){error(e)}};
 
-const settingKeys=["CLOUD_PREFIX","CLOUD_HOSTS","EMBY_API_URL","EMBY_API_KEY","EMBY_STRM_PATH_PREFIX","STRM_URL_PREFIX","STRM_SCAN_DIR","PAN115_ACCESS_TOKEN","PAN115_REFRESH_TOKEN","PAN115_ROOT_CID","MP_STRM_ENDPOINT","UPLOAD_RATE_KBPS","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
+const settingKeys=["CLOUD_PREFIX","CLOUD_HOSTS","EMBY_API_URL","EMBY_API_KEY","EMBY_STRM_PATH_PREFIX","STRM_URL_PREFIX","STRM_SCAN_DIR","PAN115_ACCESS_TOKEN","PAN115_REFRESH_TOKEN","PAN115_ROOT_CID","MP_STRM_ENDPOINT","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
 const secretKeys=['QB_PASSWORD','PAN115_ACCESS_TOKEN','PAN115_REFRESH_TOKEN','EMBY_API_KEY'];
 let settingsGeneration=0;
 function renderSettings(d){
@@ -33,7 +33,7 @@ $('settingsForm').onsubmit=async e=>{
         const patch={};
         for(const k of settingKeys)patch[k]=$('cfg_'+k).value;
         const d=await api('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(patch)});
-        renderSettings(d);loadMigrationModes();migrationDestination=null;invalidateMigration();renderMigration();notice('配置已保存并生效');
+        renderSettings(d);readEgress().catch(error);loadMigrationModes();migrationDestination=null;invalidateMigration();renderMigration();notice('配置已保存并生效');
     }catch(e){error(e)}finally{b.disabled=false}
 };
 $('testSettings').onclick=async()=>{
@@ -105,11 +105,36 @@ $('accountForm').onsubmit=async e=>{
     }catch(e){error(e)}finally{b.disabled=false}
 };
 
+let limitSaved=null;
+function syncLimit(){
+    const on=$('limitEnabled').checked,mbps=Number($('limitMbps').value);
+    $('limitMbps').disabled=!on||!limitSaved;
+    $('limitHint').textContent=on?(mbps>0?('目标 '+mbps+' Mbps · 约 '+(mbps*125).toLocaleString(undefined,{maximumFractionDigits:3})+' KB/s（含协议余量的目标值）'):'请输入速度上限'):'关闭后，本工具普通上传不再限速。秒传及其他服务不受影响。';
+}
 function renderEgress(d){
-    defs($('egressResult'),{'连接':d.available?'已连接':'未确认','驱动':d.driver||'—','上传载荷限速':d.rate_kib===null||d.rate_kib===undefined?'—':d.rate_kib+' KiB/s','普通上传准入配置':d.active?'符合':'不符合','说明':d.detail});
+    limitSaved=d;
+    $('limitEnabled').checked=d.enabled;
+    $('limitMbps').value=String(d.configured_kbps/1000);
+    $('limitEnabled').disabled=false;$('saveLimit').disabled=false;
+    syncLimit();
+    $('egressResult').textContent=(d.enabled?'已开启：'+(d.configured_kbps/1000)+' Mbps，文件载荷约 '+d.rate_kib+' KiB/s。':'已关闭限速。')+' '+d.detail;
 }
 async function readEgress(){renderEgress(await api('/api/egress'))}
-$('egressCheck').onclick=()=>readEgress().catch(error);
+$('limitEnabled').onchange=syncLimit;$('limitMbps').oninput=syncLimit;
+$('limitForm').onsubmit=async e=>{
+    e.preventDefault();
+    if(!limitSaved)return;
+    const enabled=$('limitEnabled').checked;
+    const rate=Math.round(Number($('limitMbps').value)*1000);
+    if(!Number.isInteger(rate)||rate<1||rate>1000000){notice('请输入0.001至1000 Mbps');return}
+    if(!enabled&&limitSaved.enabled&&!window.confirm('关闭上传限速？普通上传可能占满宽带上行。'))return;
+    const b=$('saveLimit');b.disabled=true;
+    try{
+        const d=await api('/api/egress',{method:'PUT',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({enabled,rate_kbps:rate})});
+        renderEgress(d);notice('上传限速设置已保存');loadMigrationModes();
+    }catch(err){error(err)}finally{b.disabled=false}
+};
+
 
 $('observePlayback').onclick=async()=>{
     const b=$('observePlayback'),n=++cleanupGeneration;b.disabled=true;notice();$('playbackResult').replaceChildren();

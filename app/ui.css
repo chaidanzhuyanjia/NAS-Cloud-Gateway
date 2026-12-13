@@ -20,3 +20,18 @@
 @media(min-width:480px) and (max-width:720px){.fileGrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
 #batchCleanupResult{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;font:inherit;font-size:13px}
+
+.limitHead,.limitRateRow{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.limitHead h2{margin:0 0 4px}
+.limitRateRow{margin-top:18px}
+.limitRateInput{display:flex;align-items:center;gap:8px}
+.limitRateInput input{width:116px;text-align:right;margin:0}
+.limitSwitch{position:relative;display:inline-flex;width:52px;height:32px;flex:0 0 52px}
+.limitSwitch input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;z-index:1;cursor:pointer}
+.limitSwitch span{width:100%;height:100%;background:#cbd5e1;border-radius:18px;transition:background .15s}
+.limitSwitch span:after{content:"";display:block;width:26px;height:26px;background:#fff;border-radius:50%;margin:3px;box-shadow:0 1px 4px #0002;transition:transform .15s}
+.limitSwitch input:checked+span{background:var(--blue)}
+.limitSwitch input:checked+span:after{transform:translateX(20px)}
+.limitSwitch input:focus-visible+span{outline:2px solid var(--blue);outline-offset:3px}
+.limitSwitch input:disabled+span{opacity:.5}
+.limitPanel #saveLimit{width:100%;margin-top:5px}

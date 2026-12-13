@@ -14,12 +14,19 @@ from urllib.parse import urlsplit
 from .native115 import Native115, SHA, PICK, native_matches, RapidMiss
 from .settings import save
 
-PAYLOAD_CAP = 112 * 1024
+PAYLOAD_CAP = 112 * 1024  # Default 1 Mbps target, not a global ceiling.
 PART_MIN = 8 * 1024 * 1024
 PART_MAX = 5 * 1024 * 1024 * 1024
 
-def rate_bytes(rate):
-    return min(max(1,int(rate))*125, PAYLOAD_CAP)
+def rate_bytes(rate, enabled=True):
+    """Scale the previous 1 Mbps payload budget, leaving protocol headroom."""
+    if not enabled:return None
+    n=int(rate)
+    if not 1<=n<=1000000:raise ValueError('上传限速须为1至1000000 kbps')
+    return n*PAYLOAD_CAP//1000
+
+def configured_rate(values):
+    return rate_bytes(values.get('UPLOAD_RATE_KBPS','1000'),values.get('UPLOAD_LIMIT_ENABLED','true')=='true')
 
 class LimitedReader:
     """Return exactly the requested section length, with no accumulated idle burst."""
@@ -39,8 +46,9 @@ class LimitedReader:
         if n>1024*1024: raise ValueError('OSS读取块过大，暂停上传以保护限速')
         b=self.stream.read(n)
         if len(b)!=n:raise ValueError('本地文件已变化或读取不完整')
-        delay=max(0,n/self.rate-(self.clock()-self.last))
-        if delay:self.sleep(delay)
+        if self.rate is not None:
+            delay=max(0,n/self.rate-(self.clock()-self.last))
+            if delay:self.sleep(delay)
         self.last=self.clock()
         self.offset+=n
         self.progress(self.offset)
@@ -146,7 +154,7 @@ class OSSUpload:
         size=fp[2]
         if not size:raise ValueError('空文件不支持此上传协议')
         # Prefer 8 MiB, bounded by 10,000 parts; lower rates use smaller parts where possible.
-        preferred=min(PART_MIN,max(1024*1024,self.rate*120))
+        preferred=PART_MIN if self.rate is None else min(PART_MIN,max(1024*1024,self.rate*120))
         part=max(preferred,((size+9999)//10000+1024*1024-1)//(1024*1024)*(1024*1024))
         record=journal.data if journal else None
         if record and record.get('part_size'):part=record['part_size']
@@ -188,7 +196,7 @@ class OSSUpload:
                         result=bucket.upload_part(self.key,upload_id,number,reader)
                         if reader.offset!=n or not result.etag:raise ValueError('OSS分片未完整确认')
                         return result
-                    result=self.operation(send,seconds=n/self.rate)
+                    result=self.operation(send,seconds=120 if self.rate is None else max(30,n/self.rate))
                     parts.append(oss2.models.PartInfo(number,result.etag,size=n,part_crc=result.crc))
                     confirmed.append({'number':number,'etag':result.etag,'size':n,'crc':result.crc})
                     if journal:journal.write(parts=confirmed)
@@ -345,7 +353,7 @@ class NativeCloud:
                     journal.write(phase='new',rapid_miss=True,pick_code=pc,bucket=bucket,object=obj)
                 raise RapidMiss('115秒传未命中，未传文件内容')
         try:
-            upload=OSSUpload(self.native,info,min(rate,PAYLOAD_CAP))
+            upload=OSSUpload(self.native,info,rate)
             if journal and not record:
                 pc=info.get('pick_code')
                 if not isinstance(pc,str) or not PICK.fullmatch(pc):raise ValueError('115未返回有效续传编号')
