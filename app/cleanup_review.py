@@ -1,0 +1,63 @@
+"""Read-only cleanup review. Never interpret a match as authorization to unlink."""
+import os
+import time
+from pathlib import Path
+from .audit import inspect_links, inspect_strm
+from .migration_plan import excluded
+
+
+def find_strm(root, cloud, prefix, directory='STRM', limit=50000, seconds=8):
+    from .gateway import safe_local, parts
+    if not parts(cloud):
+        raise ValueError('云端文件路径不能为空')
+    base = Path(root).resolve(strict=True)
+    scan = safe_local(base, directory)
+    result = {'matches': [], 'examined': 0, 'strm_count': 0, 'errors': 0,
+              'truncated': False, 'complete': False, 'state': 'unconfigured'}
+    if not prefix or not scan.is_dir():
+        return result
+    stack = [scan]
+    deadline = time.monotonic() + seconds
+    while stack and not result['truncated']:
+        p = stack.pop()
+        try:
+            with os.scandir(p) as entries:
+                for entry in entries:
+                    if result['examined'] >= limit or time.monotonic() >= deadline:
+                        result['truncated'] = True
+                        break
+                    result['examined'] += 1
+                    if entry.is_symlink() or excluded(entry.name):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.name.lower().endswith('.strm') and entry.is_file(follow_symlinks=False):
+                        result['strm_count'] += 1
+                        rel = str(Path(entry.path).relative_to(base))
+                        try:
+                            if inspect_strm(base, rel, cloud, prefix)['state'] == 'path_matched':
+                                result['matches'].append(rel)
+                        except (ValueError, OSError):
+                            result['errors'] += 1
+        except OSError:
+            result['errors'] += 1
+    result['matches'].sort()
+    result['complete'] = not result['truncated'] and not result['errors']
+    result['state'] = 'matched' if result['matches'] else 'not_found'
+    return result
+
+
+def review(g, local, cloud, strm_directory='STRM'):
+    from .gateway import safe_local, fingerprint, qb_guard
+    p = safe_local(g.root, local)
+    before = fingerprint(p)
+    allocated = p.stat().st_blocks * 512
+    links = inspect_links(g.root, p)
+    strm = find_strm(g.root, cloud, g.settings.get('STRM_URL_PREFIX',''), strm_directory)
+    qb = qb_guard(p, g.settings)
+    unchanged = fingerprint(p) == before
+    return {'links': links, 'strm': strm, 'qb': qb, 'unchanged': unchanged,
+            'logical_bytes': before[2], 'allocated_bytes': allocated,
+            'potential_bytes': allocated if unchanged and links['all_links_located'] else 0,
+            'can_delete': False, 'released_bytes': None,
+            'detail': '仅估算全部链接删除后的已分配块上限；快照、共享块、打开句柄及真实播放未核实，禁止自动删除。'}

@@ -38,7 +38,7 @@ def directory_entries(ol, path):
     raise ValueError('云端目录过大，无法确认完整性')
 
 
-def prepare_upload(ol, prefix, relative, split_path):
+def prepare_upload(ol, prefix, relative, split_path, allow_existing=False):
     """Create missing parent directories only, never overwrite a named object."""
     root = split_path(prefix)
     segments = split_path(relative)
@@ -55,6 +55,8 @@ def prepare_upload(ol, prefix, relative, split_path):
         if not entries.get(name, {}).get('is_dir'):
             raise ValueError('云端父目录未确认或存在同名文件')
         parent = child
-    if segments[-1] in directory_entries(ol, parent):
-        raise ValueError('云端同名文件已存在，请使用核验任务')
-    return parent + '/' + segments[-1]
+    existing = directory_entries(ol, parent).get(segments[-1])
+    if existing is not None and (not allow_existing or existing['is_dir']):
+        raise ValueError('云端同名对象已存在，请核验或调整目标路径')
+    path = parent + '/' + segments[-1]
+    return (path, existing is not None) if allow_existing else path

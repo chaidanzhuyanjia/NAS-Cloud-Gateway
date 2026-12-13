@@ -19,3 +19,5 @@ Round 8: 10/10 local unittest PASS on standalone cloud_ops, traffic (FastAPI Tes
 Round 8 supplement: Evidence module persistence and changed-input test PASS, standalone suite 11/11 PASS; compileall PASS. Integrated gateway evidence endpoint and modified original tests not executed. No real NAS or cloud operations.
 
 Round 8 integrated Python regression: 44 existing unittest cases passed on reconstructed current-branch backend, SHA-matched to GitHub (gateway.py 476b6932ce30ae1bc981fa456abe3f9ffcf2a466; settings, audit, migration plan, queue and new modules checked). 3 new end-to-end mock-cloud FastAPI tests passed (test_release_flow.py cb4b5f07c993c686e9f10808f04e0c4cdefa4d36). Total 47/47; python -m compileall -q app tests tools PASS. Browser, complete latest HTML/JS, Docker, NAS and real upstream NOT RUN. No deployment.
+
+Round 9: reconstructed matching backend baseline 47/47 PASS; integrated cleanup_review and upload reconciliation 51/51 PASS (upload test contains five scenarios). Updated backend/tests blob SHA verified before commit. Browser/current full UI/Docker/NAS NOT RUN. No deployment.

@@ -40,7 +40,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(db.rows()[0]['state'],'verified')
             self.assertEqual(g.evidence.lookup(db.rows()[0]['id'])['sha1'],self.h)
             g.run(db.add('a.bin','a.bin','upload'),Job(local='a.bin',cloud='a.bin',mode='upload'))
-            self.assertEqual(db.rows()[0]['state'],'blocked'); self.assertTrue(self.p.exists())
+            self.assertEqual(db.rows()[0]['state'],'verified'); self.assertIn('未上传',db.rows()[0]['detail']); self.assertTrue(self.p.exists())
             g.ol.h='0'*40;g.run(db.add('a.bin','a.bin','verify'),Job(local='a.bin',cloud='a.bin'))
             self.assertEqual(db.rows()[0]['state'],'blocked')
         finally:g.pool.shutdown()

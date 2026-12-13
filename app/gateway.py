@@ -135,11 +135,19 @@ class Gateway:
             self.store.update(i,'hashing',0,size)
             h=sha1_file(p,lambda n:progress('hashing',n))
             if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
+            outcome='核验任务'
             if j.mode=='upload':
-                cp=prepare_upload(self.ol,self.prefix,j.cloud,parts)
+                cp,exists=prepare_upload(self.ol,self.prefix,j.cloud,parts,allow_existing=True)
                 if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
-                self.store.update(i,'uploading',0,size)
-                self.ol.put(cp,p,h,lambda n:progress('uploading',n))
+                if exists:
+                    outcome='已有目标复核（未上传）'
+                else:
+                    self.store.update(i,'uploading',0,size)
+                    try:
+                        self.ol.put(cp,p,h,lambda n:progress('uploading',n))
+                        outcome='OpenList 上传返回成功（是否秒传未知）'
+                    except (httpx.HTTPError,ValueError,OSError):
+                        outcome='上传响应异常，重新查询目标（未自动重传）'
             self.store.update(i,'verifying',0,size)
             d=self.ol.get(cp)
             if d.get('is_dir') or d.get('size')!=size: raise ValueError('云端大小不符或不是文件')
@@ -148,7 +156,7 @@ class Gateway:
             if rh!=h: raise ValueError('SHA-1 不一致')
             if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
             self.evidence.record(i,j.local,cp,self.ol.base,fp,h)
-            self.store.update(i,'verified',size,size,'云端元数据大小及 SHA-1 匹配；未删除本地文件')
+            self.store.update(i,'verified',size,size,outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件')
         except Exception as e:
             # Do not store upstream error strings that may contain private URLs/tokens.
             msg=str(e) if type(e) is ValueError else '上游或文件操作失败，请检查配置及服务状态'
@@ -307,6 +315,11 @@ def preview(req:Request,path:str):
     g=req.app.state.g; p=safe_local(g.root,path); fp=fingerprint(p); st=p.stat()
     return {'size':st.st_size,'allocated_bytes':st.st_blocks*512,'inode':fp[1],'hardlinks':fp[-1],'qb':qb_guard(p,g.settings),'can_delete':False,'reason':'本版本不执行删除；需完成 STRM 对应关系、全部硬链接及真实群晖验收'}
 
+
+@app.get('/api/cleanup-review',dependencies=[Depends(auth)])
+def cleanup_review(req:Request,local:str,cloud:str):
+    from .cleanup_review import review
+    return review(req.app.state.g,local,cloud)
 
 @app.get('/api/diagnostics/cloud',dependencies=[Depends(auth)])
 def diagnose_cloud(req:Request,path:str=''):

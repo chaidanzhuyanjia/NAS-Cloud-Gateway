@@ -61,8 +61,16 @@ async function trafficHistory(){
 }
 
 async function showEvidence(job){
-    show('cleanup');$('cleanupPath').value=job.local;
+    show('cleanup');$('cleanupPath').value=job.local;$('reviewCloud').value=job.cloud;
     $('migrationEvidence').replaceChildren();
     const d=await api('/api/jobs/'+encodeURIComponent(job.id)+'/evidence');
     defs($('migrationEvidence'),{'本地文件':d.local,'云端文件':d.cloud,'结果':d.detail,'SHA-1':d.sha1||'—','原核验时间':d.checked_at?new Date(d.checked_at*1000).toLocaleString():'—','可删除':'否'});
 }
+
+$('runReview').onclick=async()=>{
+    const b=$('runReview');b.disabled=true;notice();$('reviewResult').replaceChildren();
+    try{
+        const d=await api('/api/cleanup-review?'+new URLSearchParams({local:$('cleanupPath').value,cloud:$('reviewCloud').value}));
+        defs($('reviewResult'),{'STRM匹配路径':d.strm.matches.join('；')||'未找到路径式匹配','STRM扫描状态':d.strm.state+(d.strm.complete?' · 完整':' · 未完整'),'硬链接路径':d.links.paths.join('；')||'无','全部链接已定位':d.links.all_links_located?'是':'否','做种检查':d.qb,'已分配块上限（非实测释放量）':fmt(d.potential_bytes),'实际释放空间':'未执行清理','说明':d.detail});
+    }catch(e){error(e)}finally{b.disabled=false}
+};
