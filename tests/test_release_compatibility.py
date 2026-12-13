@@ -11,7 +11,7 @@ from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
 from app.gateway import app, Gateway, Job, JobStore
 from app.account import Account
-from app.host_control import upload_policy_ready
+from app.native_upload_limit import upload_policy_ready
 
 
 class ReleaseCompatibilityTests(unittest.TestCase):
@@ -53,17 +53,23 @@ class ReleaseCompatibilityTests(unittest.TestCase):
                 ident=g.store.add('a','a','upload');g.run(ident,j)
                 self.assertEqual(g.store.rows()[0]['state'],'blocked');g.ol.put.assert_not_called();g.ol.listing.assert_not_called()
             finally:g.pool.shutdown()
-        for response,expected in [({'available':True,'active':True,'foreign_policy':False,'rate_kbps':1000},True),({'available':True,'active':True,'foreign_policy':False,'rate_kbps':1001},False),({'available':True,'active':False,'foreign_policy':False,'rate_kbps':1000},False),({'available':True,'active':True,'foreign_policy':True,'rate_kbps':1000},False),({},False)]:
-            with patch('app.host_control.call_agent',return_value={**response,'scope':'migration','endpoint':'http://migration-openlist:5244','worker_ip':'172.30.0.2'}),patch('app.host_control.socket.getaddrinfo',return_value=[(0,0,0,'',('172.30.0.2',5244))]):self.assertEqual(upload_policy_ready('http://migration-openlist:5244'),expected)
-        with patch('app.host_control.call_agent',side_effect=OSError):self.assertFalse(upload_policy_ready('http://migration-openlist:5244'))
+        with patch('app.native_upload_limit.read_policy',return_value={'active':False}):
+            self.assertFalse(upload_policy_ready(Mock(),'/115'))
 
-    def test_api_refuses_changing_shaper_while_upload_pending(self):
+    def test_legacy_attestation_does_not_enable_upload(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);media=p/'media';media.mkdir()
-            env={'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test7','MEDIA_ROOT':str(media),'DB_PATH':str(p/'jobs.db'),'UPLOAD_ENABLED':'true','EGRESS_LIMIT_VERIFIED':'true','OPENLIST_URL':'http://migration-openlist:5244'}
-            with patch.dict(os.environ,env),TestClient(app) as c,patch('app.host_control.call_agent',return_value={'available':True,'active':True,'foreign_policy':False,'rate_kbps':1000,'scope':'migration','endpoint':'http://migration-openlist:5244','worker_ip':'172.30.0.2'}) as call,patch('app.host_control.socket.getaddrinfo',return_value=[(0,0,0,'',('172.30.0.2',5244))]):
-                a=('admin','test7');h={'X-Gateway-Action':'1'}
+            env={'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test7','MEDIA_ROOT':str(media),'DB_PATH':str(p/'jobs.db'),'UPLOAD_ENABLED':'true','EGRESS_LIMIT_VERIFIED':'true','OPENLIST_UPLOAD_VERIFIED':'false'}
+            with patch.dict(os.environ,env),TestClient(app) as c:
+                self.assertFalse(c.get('/api/status',auth=('admin','test7')).json()['upload_enabled'])
+                self.assertEqual(c.post('/api/egress',auth=('admin','test7'),headers={'X-Gateway-Action':'1'},json={'action':'enable','rate_kbps':1000}).status_code,405)
+
+    def test_new_attestation_requires_live_native_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);media=p/'media';media.mkdir()
+            env={'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test7','MEDIA_ROOT':str(media),'DB_PATH':str(p/'jobs.db'),'UPLOAD_ENABLED':'true','OPENLIST_UPLOAD_VERIFIED':'true'}
+            with patch.dict(os.environ,env),TestClient(app) as c,patch('app.native_upload_limit.read_policy',return_value={'active':True}) as check:
+                a=('admin','test7')
                 self.assertTrue(c.get('/api/status',auth=a).json()['upload_enabled'])
-                ident=app.state.g.store.add('a','a','upload');call.reset_mock()
-                self.assertEqual(c.post('/api/egress',auth=a,headers=h,json={'action':'disable'}).status_code,409);call.assert_not_called()
-                self.assertTrue(app.state.g.store.cancel(ident));self.assertEqual(c.post('/api/egress',auth=a,headers=h,json={'action':'disable'}).status_code,200)
+                check.return_value={'active':False}
+                self.assertFalse(c.get('/api/status',auth=a).json()['upload_enabled'])

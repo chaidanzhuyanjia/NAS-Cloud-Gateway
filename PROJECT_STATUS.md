@@ -2,6 +2,8 @@
 
 ## 当前有效状态（优先于历史记录）
 
+- 2026-12-13 16:15 实机最终确认：原OpenList容器已删除，仅保留nas115-migration-openlist（原5244端口、原/volume1/docker/openlist/data、原Token及115 Open授权）。HTB启用时通信失败、撤销后本机/容器/浏览器恢复；旧代理已指导停用，废弃全部HTB/宿主机限速路线。用户修正OpenList最大服务器上传速度120 KiB/s、下载不限速后，随机4MiB真实上传HTTP及业务200，耗时36.1秒（净文件约0.93Mbps），稳定出口采样0.957–1.010Mbps。之前3.5秒是误设下载限速。新源码使用OpenList admin API实时核查上传限速及115 Open挂载，网页仅显示实际设置；普通上传须新OPENLIST_UPLOAD_VERIFIED=true及UPLOAD_ENABLED=true，旧EGRESS标记无效。请求发送仍额外限制120KiB/s，默认单worker；每个任务提交、执行和发送前核查，不保证外部管理者在上传途中改变设置的情况。旧限速模块只留作历史兼容，不再接入网关；新compose不挂限速socket。当前修订尚未在NAS构建/验证，新增测试源码待执行，不使用GitHub Actions。真实原生秒传和实际生产清理仍待验收。
+
 - 2026-12-13 14:10 实机截图：5fddfff迁移工具镜像已构建；独立OpenList实例使用独立数据卷，修正UID/GID 1001:1001及目录750后running、HTTP 200。DSM缺nsenter，Python ctypes setns成功进入该实例，HTB 1Mbit规则创建与撤销成功，ovs_eth2仍noqueue。Sent 0 bytes，未完成吞吐验证。本轮正式代理改为独立Python子进程setns后exec /sbin/tc，保留命名空间身份检查及拒绝宿主机规则。92/92本地联合测试通过（含真实子进程拒绝当前命名空间），compileall通过；正式代理安装、网页接线、实际吞吐、独立115授权尚未验证，普通上传仍禁用。旧整机代理不得启用。
 
 - 2026-12-13 用户明确取消整机限速，只限制115迁移普通上传≤1000kbps。旧host egress服务已由用户截图证实运行但未安装网卡规则；本轮指示用户停用，未代执行。现行源码拒绝旧整机配置启动及网关放行。新增独立OpenList迁移实例（单独数据卷及桥接网络、同一115账号独立授权，保留原共享OpenList）、root代理固定识别容器标签、网络及命名空间，nsenter仅在独立实例eth0安装HTB单类，不修改ovs_eth2。容器出口包含少量迁移API/控制响应；不对其他NAS业务限速。网关只在实际独立端点、DNS身份、限速归属与部署实测标志均符合时允许普通上传。实例重建后需重新确认；不自动恢复未经核验的规则。新增3项测试，91/91联合Python通过，compileall/Node检查通过；Docker新overlay、nsenter/真实速率和独立115授权尚未实机验证。当前NAS仍为旧容器688a935；新源码需构建及部署；旧数据保留、迁移端点切换后旧证据需重新核验。

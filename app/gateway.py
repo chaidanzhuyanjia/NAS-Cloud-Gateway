@@ -117,7 +117,7 @@ class Gateway:
     def upload_enabled(self):
         return self.allow_upload and (self.egress_check is None or self.egress_check())
     def require_upload(self):
-        if not self.upload_enabled(): raise ValueError('普通上传未启用：须确认独立迁移上传实例及其限速规则有效（不超过1 Mbps）')
+        if not self.upload_enabled(): raise ValueError('普通上传未启用：须验证 OpenList 原生服务器上传限速（1–120 KiB/s）')
     def submit(self,jobs):
         if any(j.mode=='upload' for j in jobs): self.require_upload()
         for j in jobs:
@@ -157,7 +157,7 @@ class Gateway:
                     self.require_upload()
                     self.store.update(i,'uploading',0,size)
                     try:
-                        rate=int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125
+                        rate=min(int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125,120*1024)
                         self.ol.put(cp,p,h,lambda n:progress('uploading',n),rate=rate)
                         outcome='OpenList 上传返回成功（是否秒传未知）'
                     except (httpx.HTTPError,ValueError,OSError):
@@ -223,10 +223,10 @@ async def lifespan(app):
     app.state.settings_path = Path(db).with_name('service-settings.json')
     app.state.config_lock = threading.Lock()
     values = service_settings.load(app.state.settings_path)
-    app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('EGRESS_LIMIT_VERIFIED'))
+    app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('OPENLIST_UPLOAD_VERIFIED'))
     app.state.g.settings = values
-    from .host_control import upload_policy_ready
-    app.state.g.egress_check = lambda: upload_policy_ready(app.state.g.ol.base)
+    from .native_upload_limit import upload_policy_ready
+    app.state.g.egress_check = lambda: upload_policy_ready(app.state.g.ol, app.state.g.prefix)
     yield
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
 
@@ -258,7 +258,7 @@ def migration_script(): return FileResponse(Path(__file__).with_name('migration-
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('EGRESS_LIMIT_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base)}
+    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('OPENLIST_UPLOAD_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base)}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g
@@ -401,8 +401,8 @@ from .migration_plan import install as install_migration
 install_migration(app, auth, mutation)
 
 
-from .host_control import install as install_host_control
-install_host_control(app, auth, mutation)
+from .native_upload_limit import install as install_native_upload_limit
+install_native_upload_limit(app, auth)
 
 @app.get('/api/diagnostics/playback',dependencies=[Depends(auth)])
 def diagnose_playback(req:Request,cloud:str):

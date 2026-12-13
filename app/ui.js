@@ -7,7 +7,7 @@ let jobOffset=0,jobGeneration=0;
 async function jobs(){const n=++jobGeneration;const filter=$('jobFilter').value;const d=await api('/api/jobs/page?'+new URLSearchParams({limit:50,offset:jobOffset,state:filter}));if(n!==jobGeneration)return;if(jobOffset>0&&!d.rows.length){jobOffset=Math.max(0,jobOffset-50);return jobs()}$('jobSummary').textContent=Object.entries(d.counts).map(([k,v])=>(stages[k]||k)+' '+v).join(' · ');$('jobPage').textContent='共 '+d.total+' 条 · 第 '+(Math.floor(jobOffset/50)+1)+' 页';$('jobPrev').disabled=jobOffset===0;$('jobNext').disabled=jobOffset+50>=d.total;$('jobrows').replaceChildren();for(const x of d.rows){const tr=$('jobrows').insertRow();cell(tr,x.local+' → '+x.cloud);cell(tr,stages[x.state]||x.state);const pr=document.createElement('progress');pr.max=100;pr.value=x.total?100*x.done/x.total:0;const c=cell(tr,pr);c.append(' '+Math.round(pr.value)+'%');const detail=cell(tr,x.detail||'—');if(x.state==='queued')detail.append(' ',button('取消排队',async()=>{try{await api('/api/jobs/'+encodeURIComponent(x.id)+'/cancel',{method:'POST',headers:{'X-Gateway-Action':'1'}});await jobs()}catch(e){error(e)}}));if(['interrupted','blocked','cancelled'].includes(x.state))detail.append(' ',button('重新核验',()=>reverify(x).catch(error)));if(x.state==='verified')detail.append(' ',button('清理证据',()=>showEvidence(x).catch(error)))}}
 $('jobFilter').onchange=()=>{jobOffset=0;jobs().catch(error)};$('jobPrev').onclick=()=>{jobOffset=Math.max(0,jobOffset-50);jobs().catch(error)};$('jobNext').onclick=()=>{jobOffset+=50;jobs().catch(error)};
 function defs(el,data){el.replaceChildren();for(const [k,v] of Object.entries(data)){let dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=String(v);el.append(dt,dd)}}
-async function status(){const d=await api('/api/status');defs($('statusrows'),{'云端配置':d.cloud_configured?'已填写（非连通验证）':'未配置','普通上传':d.upload_enabled?'已启用（依赖出口验证）':'禁用','自动删除':'禁用','网关发送速率':d.gateway_upload_kbps+' kbps','实际出口限速':d.egress_verified?'部署配置标记已核验，非实时测量':'未核验'})}
+async function status(){const d=await api('/api/status');defs($('statusrows'),{'云端配置':d.cloud_configured?'已填写（非连通验证）':'未配置','普通上传':d.upload_enabled?'已启用（依赖出口验证）':'禁用','自动删除':'禁用','网关发送速率':d.gateway_upload_kbps+' kbps','原生限速验收':d.egress_verified?'已记录实测，非实时测量':'未核验'})}
 function refresh(){notice();return ({files,jobs,status,settings,cleanup:async()=>{}}[tab])().catch(error)}function show(t){tab=t;$('heading').textContent=names[t];for(const k of Object.keys(names))$(k).hidden=k!==t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.dataset.tab===t);refresh()}for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.tab);$('refresh').onclick=refresh;for(const s of ['local','cloud'])$(s).onclick=()=>{source=s;path='';page=1;refresh()};$('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');page=1;refresh()};$('prev').onclick=()=>{page=Math.max(1,page-1);refresh()};$('next').onclick=()=>{page++;refresh()};$('submit').onclick=async()=>{notice();try{const rows=$('batch').value.split('\n').filter(s=>s.trim()).map(s=>{let a=s.split('\t');if(a.length!==2||!a[0]||!a[1])throw new Error('每行必须有两个路径，以 Tab 分隔');return {local:a[0],cloud:a[1],mode:$('mode').value}});$('submit').disabled=true;const r=await api('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({jobs:rows})});notice('已加入 '+r.ids.length+' 个任务');await jobs()}catch(e){error(e)}finally{$('submit').disabled=false}};$('inspect').onclick=async()=>{notice();try{const d=await api('/api/cleanup-preview?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('inspection'),{'文件大小':fmt(d.size),'已分配空间（不代表可释放量）':fmt(d.allocated_bytes),'inode':d.inode,'硬链接数':d.hardlinks,'做种检查':d.qb,'是否可删除':'否','原因':d.reason})}catch(e){error(e)}};setInterval(()=>{if(tab==='jobs')jobs().catch(error)},2000);
 
 $('locateLinks').onclick=async()=>{try{const d=await api('/api/diagnostics/links?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('linkInspection'),{'已找到路径':d.paths.join('；')||'无','预期链接数':d.expected,'扫描条目':d.examined,'扫描完整且全部定位':d.all_links_located?'是':'否','扫描中断':d.scan_truncated?'是':'否','扫描错误':d.scan_errors});}catch(e){error(e)}};
@@ -89,20 +89,10 @@ $('accountForm').onsubmit=async e=>{
 };
 
 function renderEgress(d){
-    $('egressEnable').disabled=!d.available||d.active||d.foreign_policy;
-    $('egressDisable').disabled=!d.available||!d.active;
-    if(d.rate_kbps)$('egressRate').value=d.rate_kbps;
-    defs($('egressResult'),{'连接':d.available?'已连接':'未连接','限速实例':d.container||'—','本工具规则':d.active?'已安装':'未确认','规则冲突':d.foreign_policy?'存在':'未发现','说明':d.detail});
+    defs($('egressResult'),{'连接':d.available?'已连接':'未确认','驱动':d.driver||'—','服务器上传限速':d.rate_kib===null||d.rate_kib===undefined?'—':d.rate_kib+' KiB/s','普通上传准入配置':d.active?'符合':'不符合','说明':d.detail});
 }
 async function readEgress(){renderEgress(await api('/api/egress'))}
 $('egressCheck').onclick=()=>readEgress().catch(error);
-async function changeEgress(action){
-    const rate=Number($('egressRate').value);if(action==='enable'&&(!Number.isInteger(rate)||rate<1||rate>1000))return notice('请输入有效速率');
-    if(!window.confirm(action==='enable'?'应用独立迁移实例上传限速？不会修改整机网卡。':'停用迁移实例限速？普通上传将停止准入。'))return;
-    $('egressEnable').disabled=true;$('egressDisable').disabled=true;
-    try{const payload=action==='enable'?{action,rate_kbps:rate}:{action};renderEgress(await api('/api/egress',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(payload)}));}catch(e){error(e);await readEgress().catch(()=>{})}
-}
-$('egressEnable').onclick=()=>changeEgress('enable');$('egressDisable').onclick=()=>changeEgress('disable');
 
 $('observePlayback').onclick=async()=>{
     const b=$('observePlayback'),n=++cleanupGeneration;b.disabled=true;notice();$('playbackResult').replaceChildren();

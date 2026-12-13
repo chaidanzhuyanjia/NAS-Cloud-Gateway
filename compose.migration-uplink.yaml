@@ -4,10 +4,6 @@ services:
     networks:
       default: {}
       migration_uplink: {}
-    environment:
-      EGRESS_AGENT_SOCKET: /run/nas-cloud-gateway-agent/egress.sock
-    volumes:
-      - /run/nas-cloud-gateway-agent:/run/nas-cloud-gateway-agent:ro
   migration-openlist:
     image: nas115-migration-openlist:local
     pull_policy: never

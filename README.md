@@ -27,3 +27,6 @@
 仅迁移上传≤1000kbps。旧整机宿主机配置已退役，不再启动，不影响Emby、QB、共享OpenList、局域网或其他服务。OpenList会缓存/分片上传，网关到OpenList的节流不能证明真实公网上传限速。采用可选 compose.migration-uplink.yaml 的独立 migration-openlist 实例，复用现有镜像版本（先由管理员给现有镜像打本地 nas115-migration-openlist:local 标签），独立数据卷、独立桥接网络、仅本机管理5245端口、同一115账号独立授权；不复制原共享OpenList的轮换令牌。新root代理配置 scope=migration、restore_on_start=false，固定限定该容器标签/网络/命名空间和eth0，通过nsenter进入已打开的网络命名空间，HTB单限速类约束该实例出口（含少量控制流量），不在宿主机ovs_eth2上设置规则。网关迁移OpenList URL必须为http://migration-openlist:5244 且DNS匹配实时实例IP。普通上传仍需要真实吞吐验证及现有静态允许标志；先保留禁用。切换网关OpenList端点后旧迁移证据需重新核验；原共享OpenList保持不变。服务/容器重启后需要重新确认当前实例规则。91项本地测试通过，独立Docker和实际nsenter/吞吐尚未实测。
 
 DSM 3.8.15 兼容更新：独立OpenList新数据卷按实际镜像UID/GID 1001:1001修复权限后启动成功。DSM实机已验证Python ctypes setns及独立eth0的HTB 1Mbit临时规则，正式代理以独立Python子进程setns并exec tc替代nsenter，不改变代理本身网络命名空间。真实吞吐和网页接入仍待验收；普通上传保持禁用。
+
+## 最终限速方案（覆盖前述历史方案）
+唯一OpenList沿用原5244、原数据目录和授权。仅使用其原生最大服务器上传速度120 KiB/s；4MiB实测36.1秒、约0.93Mbps，出口采样约1Mbps。弃用HTB/宿主机代理，不再挂限速socket。网关通过admin API实时验证115 Open挂载及上传速率1–120 KiB/s，页面只读；普通上传须显式设置UPLOAD_ENABLED=true和OPENLIST_UPLOAD_VERIFIED=true，旧EGRESS标记不能放行。不要在上传中更改OpenList设置。新的网关版本仍待NAS构建测试。

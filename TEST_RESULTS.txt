@@ -53,3 +53,5 @@ DSM compatibility: user terminal confirms Docker build/healthy HTTP 200 and Open
 Migration-only egress change: 91/91 integrated unittest PASS, compileall and both JS node --check PASS. Scoped controller and Docker identity, namespace lifecycle and endpoint binding use mock fixtures. No new Docker build, real nsenter/HTB throughput, real auth or NAS deployment in this round. User instructed to stop prior host-wide service; not executed by assistant.
 
 DSM setns update: user screenshot confirms dedicated OpenList running/HTTP 200 and real temporary isolated HTB installation/removal; no traffic. 92/92 local unittest PASS, compileall PASS, including child rejection of current network namespace. New formal agent not yet installed or measured.
+
+2026-12-13 real NAS: screenshot shows OpenList 115 Open random 4MiB upload HTTP/business 200 in 36.1s, ~0.93 Mbps payload, steady interface samples 0.957–1.010 Mbps; HTB caused connectivity failure, retired. New native-policy regression source added; full suite not yet executed for this revision.
