@@ -69,7 +69,7 @@ def build_plan(g, data):
             if not stat.S_ISREG(info.st_mode):
                 skipped += 1
                 continue
-            local = str(path.relative_to(root))
+            local = path.relative_to(root).as_posix()
             cloud = '/'.join(dest + relative)
             safe_local(root, local)
             cloudpath(g.prefix, cloud)

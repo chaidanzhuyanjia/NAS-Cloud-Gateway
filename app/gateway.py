@@ -347,7 +347,7 @@ def job_evidence(req:Request,ident:str):
 @app.get('/api/cleanup-preview',dependencies=[Depends(auth)])
 def preview(req:Request,path:str):
     g=req.app.state.g; p=safe_local(g.root,path); fp=fingerprint(p); st=p.stat()
-    return {'size':st.st_size,'allocated_bytes':st.st_blocks*512,'inode':fp[1],'hardlinks':fp[-1],'qb':qb_guard(p,g.settings),'can_delete':False,'reason':'本版本不执行删除；需完成 STRM 对应关系、全部硬链接及真实群晖验收'}
+    return {'size':st.st_size,'allocated_bytes':st.st_blocks*512 if hasattr(st,'st_blocks') else None,'inode':fp[1],'hardlinks':fp[-1],'qb':qb_guard(p,g.settings),'can_delete':False,'reason':'本版本不执行删除；需完成 STRM 对应关系、全部硬链接及真实群晖验收'}
 
 
 @app.get('/api/cleanup-review',dependencies=[Depends(auth)])

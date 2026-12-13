@@ -54,7 +54,8 @@ async function retryUpload(job){
 async function reverify(job){
     const cfg=await api('/api/settings');
     const prefix=cfg.values.CLOUD_PREFIX;
-    const base=cfg.cloud_identity||cfg.values.OPENLIST_URL;
+    const base=cfg.cloud_identity||(cfg.values.CLOUD_BACKEND==='115'?'':cfg.values.OPENLIST_URL);
+    if(!base){notice('云端账户身份未确认，请先检查115授权');return}
     if(!window.confirm('按当前云端连接 '+base+' 和云端路径 '+prefix.replace(/\/$/,'')+'/'+job.cloud+' 重新核验？不会上传或删除。'))return;
     await api('/api/jobs/'+encodeURIComponent(job.id)+'/reverify',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({expected_prefix:prefix,expected_base:base})});
     notice('已提交新的核验任务');await jobs();

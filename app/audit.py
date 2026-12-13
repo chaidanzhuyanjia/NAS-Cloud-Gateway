@@ -33,7 +33,7 @@ def inspect_links(root, path, limit=50000, seconds=4):
                             if st.st_dev == before[0]:
                                 stack.append(Path(entry.path))
                         elif stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == before[:2]:
-                            found.append(str(Path(entry.path).relative_to(root)))
+                            found.append(Path(entry.path).relative_to(root).as_posix())
                     except OSError:
                         skipped += 1
         except OSError:

@@ -34,7 +34,7 @@ def find_strm(root, cloud, prefix, directory='STRM', limit=50000, seconds=8, pic
                         stack.append(Path(entry.path))
                     elif entry.name.lower().endswith('.strm') and entry.is_file(follow_symlinks=False):
                         result['strm_count'] += 1
-                        rel = str(Path(entry.path).relative_to(base))
+                        rel = Path(entry.path).relative_to(base).as_posix()
                         try:
                             matched=bool(prefix and inspect_strm(base, rel, cloud, prefix)['state'] == 'path_matched')
                             if not matched and pickcode and endpoint:
@@ -59,14 +59,15 @@ def review(g, local, cloud, strm_directory='STRM'):
     from .gateway import safe_local, fingerprint, qb_guard
     p = safe_local(g.root, local)
     before = fingerprint(p)
-    allocated = p.stat().st_blocks * 512
+    blocks = getattr(p.stat(),'st_blocks',None)
+    allocated = blocks*512 if blocks is not None else None
     links = inspect_links(g.root, p)
     strm = associate(g, cloud, strm_directory)
     qb = qb_guard(p, g.settings)
     unchanged = fingerprint(p) == before
     return {'links': links, 'strm': strm, 'qb': qb, 'unchanged': unchanged,
             'logical_bytes': before[2], 'allocated_bytes': allocated,
-            'potential_bytes': allocated if unchanged and links['all_links_located'] else 0,
+            'potential_bytes': allocated if allocated is not None and unchanged and links['all_links_located'] else 0,
             'can_delete': False, 'released_bytes': None,
             'detail': '仅估算全部链接删除后的已分配块上限；快照、共享块、打开句柄及真实播放未核实，禁止自动删除。'}
 

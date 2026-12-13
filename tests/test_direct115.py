@@ -144,3 +144,56 @@ class Direct115Tests(unittest.TestCase):
             self.assertEqual([x[0] for x in calls],['POST','PUT','POST'])
             self.assertAlmostEqual(sum(x.args[0] for x in sleep.call_args_list),len(payload)/(112*1024))
             self.assertTrue(p.exists())
+
+    def test_switch_to_direct_through_settings_and_real_api_queue(self):
+        import os,time
+        from fastapi.testclient import TestClient
+        from app.gateway import app,make_cloud
+        payload=b'abc';digest=hashlib.sha1(payload).hexdigest();rows=[];calls=[]
+        def handler(r):
+            calls.append(r.url.path)
+            self.assertEqual(r.url.host,'proapi.115.com')
+            if r.url.path=='/open/user/info':return httpx.Response(200,json={'state':True,'data':{'user_id':123}})
+            if r.url.path=='/open/ufile/files':return httpx.Response(200,json={'state':True,'cid':0,'count':len(rows),'data':rows})
+            if r.url.path=='/open/upload/init':
+                rows.append({'fn':'a.mkv','fid':'8','pid':'0','fc':'1','fta':'1','fs':3,'sha1':digest})
+                return httpx.Response(200,json={'state':True,'data':{'status':2}})
+            self.fail(str(r.url))
+        def factory(values,tokens=None):
+            if values.get('CLOUD_BACKEND')=='115':return NativeCloud(values,tokens=tokens,transport=httpx.MockTransport(handler))
+            return make_cloud(values,tokens)
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t);media=p/'media';media.mkdir();(media/'a.mkv').write_bytes(payload)
+            env={'MEDIA_ROOT':str(media),'DB_PATH':str(p/'jobs.sqlite'),'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'test','UPLOAD_ENABLED':'true','OPENLIST_UPLOAD_VERIFIED':'false'}
+            with patch.dict(os.environ,env),patch('app.gateway.make_cloud',side_effect=factory),TestClient(app) as c,patch('app.gateway.OpenList.api',side_effect=AssertionError('OpenList must not be called')):
+                auth=('admin','test');headers={'X-Gateway-Action':'1'}
+                settings=c.put('/api/settings',auth=auth,headers=headers,json={'CLOUD_BACKEND':'115','PAN115_ACCESS_TOKEN':'fake','PAN115_ROOT_CID':'0'})
+                self.assertEqual(settings.status_code,200,settings.text)
+                self.assertEqual(settings.json()['cloud_identity'],'115-native://123/0')
+                self.assertTrue(settings.json()['upload_enabled'])
+                self.assertNotIn('PAN115_ACCESS_TOKEN',settings.json()['values'])
+                self.assertEqual(c.get('/api/list?source=cloud',auth=auth).json()['total'],0)
+                data={'sources':['a.mkv'],'destination':'','mode':'upload'}
+                plan=c.post('/api/migration/plan',auth=auth,headers=headers,json=data);self.assertEqual(plan.status_code,200,plan.text)
+                submit=c.post('/api/migration/submit',auth=auth,headers=headers,json={**data,'revision':plan.json()['revision']})
+                self.assertEqual(submit.status_code,202,submit.text)
+                for _ in range(200):
+                    jobs=c.get('/api/jobs',auth=auth).json()
+                    if jobs and jobs[0]['state'] in ('verified','blocked'):break
+                    time.sleep(.01)
+                self.assertEqual(jobs[0]['state'],'verified',jobs)
+                self.assertEqual(c.get('/api/egress',auth=auth).json()['scope'],'115-direct')
+                self.assertTrue((media/'a.mkv').exists())
+                self.assertIn('/open/upload/init',calls)
+
+    def test_bound_account_rejects_different_refresh_account(self):
+        from app.native115 import Native115
+        manager=Mock();manager.access.return_value='new'
+        calls=[]
+        def handler(r):
+            calls.append(r.url.path)
+            return httpx.Response(200,json={'state':True,'data':{'user_id':999}})
+        n=Native115('old','0',transport=httpx.MockTransport(handler),tokens=manager,refresh='refresh')
+        n.bound_uid='123'
+        with self.assertRaisesRegex(ValueError,'身份变化'):n.request('POST','/open/upload/init',data={})
+        self.assertEqual(calls,['/open/user/info'])
