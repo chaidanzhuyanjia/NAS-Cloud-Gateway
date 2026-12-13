@@ -1,5 +1,16 @@
 # PROJECT_STATUS
 
+## 当前有效状态（优先于下方历史记录）
+
+- 权威开发分支：dev/deployment-diagnostics，当前 HEAD；已测试源码基线 c1568208105d938a533af6b72325ca3b79df5ad8，本次仅新增已运行的浏览器测试脚本及发布验收记录。main 未修改。
+- 用户要求全量开发及发布准备完成后统一部署，不逐轮升级。此阶段不动群晖现有容器、MoviePilot、Emby 8099、OpenList；不接入 Immich，不使用 GitHub Actions。
+- 第九轮实际验证：60/60 Python 联合测试、compileall、Node 语法检查、离线 Chromium 桌面与移动尺寸交互通过。浏览器脚本 tools/browser_smoke.py（需要 Playwright 与 Chromium，项目根目录执行 python -m tools.browser_smoke）。ASGI TestClient + 模拟云端，不等于真实网络浏览器验收。实际 HTTP 导航被开发环境管理策略阻止。DSM SPK 离线构建通过，不等于安装成功。未执行真实 Docker 构建或本轮实机测试。
+- 已实现：重复目标校验及上传异常恢复、路径式 STRM 扫描、联合清理预检、单账号改密、挂载内 STRM 目录配置、只读 WebDAV、DSM 独立入口构建工具、HTB 方案工具及网关发送速率可视化、UI 回归修复。
+- 尚未达到发布条件：真实115秒传与流量证据、MoviePilot 实际 pickcode 关联、跨挂载完整硬链接及做种检查、安全删除和实际释放空间、真实 WAN 限速及宿主机可视化控制、原生套件与自研客户端实接入、真实 HTTP/HTTPS 浏览器和 Docker 构建验收。禁止将 mock/离线测试写成实机结果。详见 RELEASE_CHECKLIST.md。
+- 下一开发目标：优先落实115原生秒传与实际 MoviePilot 标识适配，完善清理执行/限速宿主机接口的安全边界与实机验收方案，再补原生及自研客户端适配。统一发布前不要求用户执行 pull 或重建。
+
+## 历史记录
+
 - 项目：NAS Cloud Gateway；仓库 https://github.com/chaidanzhuyanjia/NAS-Cloud-Gateway 。已确认原始权威分支 `main`，开发分支 `dev/deployment-diagnostics`，本轮基于 `71cb0e3823be1702f35caa2bb3630aa441775809`。本轮代码以开发分支 HEAD 为准，未合并 main。
 - 开发环境：隔离 Linux/Python（FastAPI 0.128.2、httpx 0.28.1、uvicorn 0.48.0），部署目标 Volume1 Docker Compose，`/volume1/docker/nas-cloud-gateway`。不使用 GitHub Actions。
 - 现场：用户截图确认 OpenList 容器启动、5244 已监听，数据目录 `/volume1/docker/openlist/data`；115 开放平台授权和实际直连未确认。OpenList DSM 套件图标已由用户确认解决，不再作为开发阻塞。用户截图确认 NAS Cloud Gateway 在 DS920+ 的 Volume1 成功构建 Docker 镜像，容器与 Uvicorn 已启动；用户截图确认升级后 /health HTTP 200，响应正文未显示；尚需核验实际目录权限、管理后台访问和云端连接。保留 Emby 8099、MoviePilot、Immich 和其他容器。
