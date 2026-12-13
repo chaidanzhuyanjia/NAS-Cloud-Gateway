@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-- 项目：NAS Cloud Gateway；仓库 https://github.com/chaidanzhuyanjia/NAS-Cloud-Gateway 。已确认原始权威分支 `main`，开发分支 `dev/deployment-diagnostics`，本轮基于 `4b5c997b55733a678f01206aff8b043df3c302af`。本轮代码以开发分支 HEAD 为准，未合并 main。
+- 项目：NAS Cloud Gateway；仓库 https://github.com/chaidanzhuyanjia/NAS-Cloud-Gateway 。已确认原始权威分支 `main`，开发分支 `dev/deployment-diagnostics`，本轮基于 `71cb0e3823be1702f35caa2bb3630aa441775809`。本轮代码以开发分支 HEAD 为准，未合并 main。
 - 开发环境：隔离 Linux/Python（FastAPI 0.128.2、httpx 0.28.1、uvicorn 0.48.0），部署目标 Volume1 Docker Compose，`/volume1/docker/nas-cloud-gateway`。不使用 GitHub Actions。
 - 现场：用户截图确认 OpenList 容器启动、5244 已监听，数据目录 `/volume1/docker/openlist/data`；115 开放平台授权和实际直连未确认。OpenList DSM 套件图标已由用户确认解决，不再作为开发阻塞。用户截图确认 NAS Cloud Gateway 在 DS920+ 的 Volume1 成功构建 Docker 镜像，容器与 Uvicorn 已启动；用户截图确认升级后 /health HTTP 200，响应正文未显示；尚需核验实际目录权限、管理后台访问和云端连接。保留 Emby 8099、MoviePilot、Immich 和其他容器。
 - 已完成：原有 Basic 认证、路径校验、Range、OpenList 直链规则、批量任务、SHA-1、同名上传阻止、任务中断处理、清理预检；本轮新增云端连接和路由诊断、STRM 完整路径匹配（仅明确路径式映射）、限量同 inode 扫描、对应中文管理界面及配置文档。
@@ -21,3 +21,5 @@
 
 - 发布策略（用户明确要求）：全量开发完成并完成发布前回归后再统一部署；现有群晖容器保持不变，不再逐轮要求用户执行 git pull 或重建。全量范围包括可视化配置/迁移、云端目录创建及秒传、真实流量与出口限速、安全清理、DSM入口、原生套件及自研播放器适配。需要真实环境才能验证的项目明确标记待最终部署验收，不能提前声称通过。
 - 第七轮：新增 SQLite 事务化批量入队、重复目标拦截、任务分页及筛选、取消排队、重启中断保护；每批容量5000、活动队列10000，保留原任务表结构，未自动重试上传。独立队列模块6/6本地 unittest 通过（包含1200文件批量和并发重复目标），测试模块 import 路径为仓库内适配；未运行集成后的全分支测试、浏览器测试、Docker 构建或群晖升级。本轮仅开发及源码同步。下一步在开发环境继续完成云端目录创建、迁移恢复、流量/限速、清理证据链及服务适配后统一验收。
+
+- 第八轮：新增上传前自动创建目标父目录、完整分页及冲突检查（OpenList mkdir），新增中断/阻塞/取消任务的可视化重新核验（只创建 verify 任务，不重传），新增网关 HTTP 下载负载/302次数 SQLite 历史及状态页面。隔离 Linux 对独立 cloud_ops、traffic、recovery 模块与前轮 JobStore 运行10/10新增测试通过，compileall通过，测试源码/模块 blob 与本地一致。最新集成分支尚未执行完整回归，实际115、WAN流量、秒传和出口限速未验证；未执行群晖部署。删除仍禁用；接下来完成可核验的迁移清理证据记录、真实出口限速与服务适配、全量回归后统一发布。

@@ -13,3 +13,5 @@ Round 6: original local source ZIP (gateway.py blob cded5f91e90725d19342bd513aa0
 Round 6 supplement: 16/16 local unit tests PASS on original ZIP + metadata-aware OpenList.link signature + migration_plan + route_info (6 original, 6 migration, 4 route). compileall PASS. New tested route module SHA 66194c5dfcd72d661f1e03793e3c9b3f2909f4ec; tests SHA 20688edf5a01c8094f05704992fe4dd7dc74b82b. Full branch/NAS/browser NOT RUN.
 
 Round 7: standalone job_store.py (blob d2bcdf3f10de5f4513ad263c789ae0d7999552ee) 6/6 local unittest PASS. Original standalone test blob c20ff6bfedd6f3b34b569e83bf2a06fef9513d4c; repository test adapts module import to app.job_store. No integrated branch, browser, Docker or NAS test executed. No deployment.
+
+Round 8: 10/10 local unittest PASS on standalone cloud_ops, traffic (FastAPI TestClient fixture), recovery and previously tested JobStore; compileall PASS. New module/test SHAs are recorded in commit. Integrated current branch, browser, Docker and real NAS/115 tests NOT RUN. No deployment.

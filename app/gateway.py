@@ -4,6 +4,9 @@ from pathlib import Path, PurePosixPath
 from copy import copy
 from . import settings as service_settings
 from .job_store import JobStore, MAX_BATCH
+from .cloud_ops import prepare_upload
+from .traffic import Traffic, TrafficMiddleware
+from .recovery import recovery_target
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
@@ -132,17 +135,8 @@ class Gateway:
             h=sha1_file(p,lambda n:progress('hashing',n))
             if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
             if j.mode=='upload':
-                parent,name=posixpath.split(cp)
-                # Check ALL pages; never intentionally overwrite existing cloud object.
-                page=1
-                while True:
-                    listing=self.ol.listing(parent,page); items=listing.get('content') or []
-                    if any(x.get('name')==name for x in items): raise ValueError('云端同名文件已存在，请使用核验任务')
-                    total=listing.get('total')
-                    if not isinstance(total,int) or total<0: raise ValueError('不能确认云端目录完整性')
-                    if page*100>=total: break
-                    if not items or page>=10000: raise ValueError('云端目录分页异常')
-                    page+=1
+                cp=prepare_upload(self.ol,self.prefix,j.cloud,parts)
+                if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
                 self.store.update(i,'uploading',0,size)
                 self.ol.put(cp,p,h,lambda n:progress('uploading',n))
             self.store.update(i,'verifying',0,size)
@@ -206,6 +200,7 @@ async def lifespan(app):
     values = service_settings.load(app.state.settings_path)
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('EGRESS_LIMIT_VERIFIED'))
     app.state.g.settings = values
+    app.state.traffic = Traffic(Path(db).with_name('traffic.sqlite'))
     app.state.metrics={'local_requests':0,'cloud_candidate':0,'openlist_redirect_or_proxy':0}
     yield
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
@@ -225,6 +220,7 @@ async def bad(req,e): return JSONResponse({'detail':str(e)},400)
 async def upstream(req,e): return JSONResponse({'detail':'上游服务请求失败'},502)
 @app.exception_handler(OSError)
 async def os_error(req,e): return JSONResponse({'detail':'文件或存储访问失败'},400)
+app.add_middleware(TrafficMiddleware)
 @app.get('/health')
 def health(): return {'status':'ok'}
 @app.get('/',dependencies=[Depends(auth)])
@@ -266,6 +262,23 @@ def cancel_job(req:Request,ident:str):
     if not req.app.state.g.store.cancel(ident):
         raise HTTPException(409,'任务不存在或已开始处理，不能取消排队')
     return {'cancelled':True}
+class RecoveryRequest(BaseModel):
+    expected_prefix: str
+    expected_base: str
+
+@app.post('/api/jobs/{ident}/reverify',dependencies=[Depends(auth),Depends(mutation)],status_code=202)
+def reverify_job(req:Request,ident:str,b:RecoveryRequest):
+    with req.app.state.config_lock:
+        g=req.app.state.g
+        if b.expected_base.rstrip('/')!=g.ol.base:
+            raise HTTPException(409,'OpenList 服务地址已变化，请刷新')
+        job=Job(**recovery_target(g,ident,b.expected_prefix))
+        return {'ids':g.submit([job])}
+
+@app.get('/api/traffic',dependencies=[Depends(auth)])
+def traffic_history(req:Request):
+    return {'days':req.app.state.traffic.history(),'scope':'网关 HTTP 下载负载和302请求；UTC 日期，不代表整台 NAS 或客户端实际接收流量'}
+
 @app.get('/api/cleanup-preview',dependencies=[Depends(auth)])
 def preview(req:Request,path:str):
     g=req.app.state.g; p=safe_local(g.root,path); fp=fingerprint(p); st=p.stat()

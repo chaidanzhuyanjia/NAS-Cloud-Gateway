@@ -7,7 +7,7 @@ from app.gateway import app, safe_local, parts, remote_sha1, OpenList, Gateway, 
 class FakeCloud:
     def __init__(self,h,size): self.h=h;self.size=size
     def get(self,p): return {'size':self.size,'is_dir':False,'hash_info':{'SHA-1':self.h}}
-    def listing(self,p,page): return {'total':1,'content':[{'name':'a.bin'}]}
+    def listing(self,p,page): return {'total':1,'content':[{'name':'a.bin','is_dir':False}]}
     def put(self,*a): raise AssertionError('must not overwrite')
 
 class Tests(unittest.TestCase):

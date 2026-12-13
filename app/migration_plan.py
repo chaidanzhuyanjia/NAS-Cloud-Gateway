@@ -91,7 +91,7 @@ def build_plan(g, data):
     return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
             'skipped': skipped, 'revision': revision, 'cloud_prefix': g.prefix,
             'mode': data.mode, 'upload_enabled': g.allow_upload,
-            'note': '仅预览路径和逻辑文件大小；云端子目录需已存在，未校验文件内容，未上传或删除。'}
+            'note': '仅预览路径和逻辑文件大小；上传任务可逐级创建目标子目录；核验任务不创建目录。未校验文件内容，未上传或删除。'}
 
 
 def mount_status(root):
