@@ -14,7 +14,7 @@ $('locateLinks').onclick=async()=>{try{const d=await api('/api/diagnostics/links
 $('probe').onclick=async()=>{try{const d=await api('/api/diagnostics/cloud?'+new URLSearchParams({path:$('cloudProbe').value}));defs($('probeResult'),{'结果':d.detail,'路由':d.route||'未确认','候选域名':d.candidate_host||'—','协议':d.candidate_scheme||'—','额外请求头':d.requires_headers==null?'未检查':d.requires_headers?'需要':'不需要','配置提示':d.trust_candidate?'核实该域名确属云端服务后，可在网关设置中填入可信域名；不自动信任。':'—','目录条目':d.total??'—','文件大小':fmt(d.size),'有明确SHA-1':d.sha1_available==null?'未检查':d.sha1_available?'是':'否'});}catch(e){error(e)}};
 $('matchStrm').onclick=async()=>{try{const d=await api('/api/diagnostics/strm?'+new URLSearchParams({strm:$('strmPath').value,cloud:$('strmCloud').value}));defs($('strmResult'),{'结果':d.detail});}catch(e){error(e)}};
 
-const settingKeys=["OPENLIST_URL","OPENLIST_TOKEN","OPENLIST_PUBLIC_URL","CLOUD_PREFIX","CLOUD_HOSTS","EMBY_URL","STRM_URL_PREFIX","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
+const settingKeys=["OPENLIST_URL","OPENLIST_TOKEN","OPENLIST_PUBLIC_URL","CLOUD_PREFIX","CLOUD_HOSTS","EMBY_URL","STRM_URL_PREFIX","STRM_SCAN_DIR","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
 const secretKeys=['OPENLIST_TOKEN','QB_PASSWORD'];
 let settingsGeneration=0;
 function renderSettings(d){
@@ -25,7 +25,7 @@ function renderSettings(d){
     }
     defs($('deploymentSettings'),{'本地媒体根目录':d.media_root,'运行中的任务':d.active_jobs,'上传':d.upload_enabled?'已启用':'未启用','自动删除':'未启用'});
 }
-async function settings(){const n=++settingsGeneration;const d=await api('/api/settings');if(n===settingsGeneration&&tab==='settings')renderSettings(d);}
+async function settings(){const n=++settingsGeneration;const [d,a,m]=await Promise.all([api('/api/settings'),api('/api/account'),api('/api/migration/mounts')]);if(n===settingsGeneration&&tab==='settings'){renderSettings(d);$('accountUsername').value=a.username;$('accountPassword').value='';$('mountChoices').replaceChildren();for(const x of m.directories){if(x.readable){const o=document.createElement('option');o.value=x.name;$('mountChoices').append(o)}}}}
 $('settingsForm').onsubmit=async e=>{
     e.preventDefault();++settingsGeneration;
     const b=$('saveSettings');b.disabled=true;notice();
@@ -72,5 +72,14 @@ $('runReview').onclick=async()=>{
     try{
         const d=await api('/api/cleanup-review?'+new URLSearchParams({local:$('cleanupPath').value,cloud:$('reviewCloud').value}));
         defs($('reviewResult'),{'STRM匹配路径':d.strm.matches.join('；')||'未找到路径式匹配','STRM扫描状态':d.strm.state+(d.strm.complete?' · 完整':' · 未完整'),'硬链接路径':d.links.paths.join('；')||'无','全部链接已定位':d.links.all_links_located?'是':'否','做种检查':d.qb,'已分配块上限（非实测释放量）':fmt(d.potential_bytes),'实际释放空间':'未执行清理','说明':d.detail});
+    }catch(e){error(e)}finally{b.disabled=false}
+};
+
+$('accountForm').onsubmit=async e=>{
+    e.preventDefault();
+    const b=$('saveAccount');b.disabled=true;notice();
+    try{
+        const d=await api('/api/account',{method:'PUT',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({username:$('accountUsername').value,password:$('accountPassword').value})});
+        $('accountPassword').value='';notice(d.detail+'。关闭当前页面后重新打开；若浏览器仍缓存旧账号，请使用无痕窗口。');
     }catch(e){error(e)}finally{b.disabled=false}
 };

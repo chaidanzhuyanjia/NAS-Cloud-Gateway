@@ -9,7 +9,7 @@ import re
 DEFAULTS = {
     'OPENLIST_URL': '', 'OPENLIST_TOKEN': '', 'OPENLIST_PUBLIC_URL': '',
     'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
-    'STRM_URL_PREFIX': '', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
+    'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
     'QB_PATH_PREFIX': '', 'QB_MOUNT_PREFIX': '',
 }
 SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD'}
@@ -43,6 +43,8 @@ def validate(values):
     for host in values['CLOUD_HOSTS'].split(','):
         if host.strip() and not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', host.strip().lower()):
             raise ValueError('云端主机后缀格式错误')
+    if not values['STRM_SCAN_DIR'] or values['STRM_SCAN_DIR'].startswith('/') or not parts(values['STRM_SCAN_DIR']):
+        raise ValueError('STRM 扫描目录必须是媒体根目录下的相对路径')
     for key in ('QB_PATH_PREFIX', 'QB_MOUNT_PREFIX'):
         v = values[key]
         if v and (not PurePosixPath(v).is_absolute() or not parts(v)):
@@ -57,7 +59,9 @@ def load(path):
     defaults = {k: os.environ.get(k, v) for k, v in DEFAULTS.items()}
     path = Path(path)
     if path.exists():
-        return validate(json.loads(path.read_text(encoding='utf-8')))
+        stored = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(stored,dict): raise ValueError('配置文件格式异常')
+        return validate({**defaults, **stored})
     # Existing deployments may have legacy settings; retain until explicitly saved.
     return defaults
 

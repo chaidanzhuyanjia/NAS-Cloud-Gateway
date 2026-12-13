@@ -8,6 +8,7 @@ from .cloud_ops import prepare_upload
 from .traffic import Traffic, TrafficMiddleware
 from .recovery import recovery_target
 from .evidence import Evidence
+from .account import Account, basic_credentials
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
@@ -203,8 +204,9 @@ def make_openlist(values):
 
 @asynccontextmanager
 async def lifespan(app):
-    if not env('GATEWAY_PASSWORD'): raise RuntimeError('请设置网关登录密码')
     db = env('DB_PATH','/data/jobs.sqlite')
+    Path(db).parent.mkdir(parents=True,exist_ok=True)
+    app.state.account=Account(Path(db).with_name('account.json'),env('GATEWAY_USERNAME','admin'),env('GATEWAY_PASSWORD'))
     app.state.settings_path = Path(db).with_name('service-settings.json')
     app.state.config_lock = threading.Lock()
     values = service_settings.load(app.state.settings_path)
@@ -216,9 +218,10 @@ async def lifespan(app):
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
 
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
-def auth(c:HTTPBasicCredentials=Depends(security)):
-    ok=secrets.compare_digest(c.username.encode(),env('GATEWAY_USERNAME','admin').encode()) & secrets.compare_digest(c.password.encode(),env('GATEWAY_PASSWORD').encode())
-    if not ok or not env('GATEWAY_PASSWORD'): raise HTTPException(401,'认证失败',headers={'WWW-Authenticate':'Basic'})
+def auth(req:Request):
+    username,password=basic_credentials(req.headers.get('Authorization',''))
+    if not req.app.state.account.check(username,password):
+        raise HTTPException(401,'认证失败',headers={'WWW-Authenticate':'Basic realm="NAS Cloud Gateway", charset="UTF-8"'})
 def mutation(x_gateway_action:str=Header(default='')):
     if x_gateway_action!='1': raise HTTPException(403,'缺少操作请求头')
 @app.middleware('http')
@@ -319,7 +322,8 @@ def preview(req:Request,path:str):
 @app.get('/api/cleanup-review',dependencies=[Depends(auth)])
 def cleanup_review(req:Request,local:str,cloud:str):
     from .cleanup_review import review
-    return review(req.app.state.g,local,cloud)
+    g=req.app.state.g
+    return review(g,local,cloud,g.settings['STRM_SCAN_DIR'])
 
 @app.get('/api/diagnostics/cloud',dependencies=[Depends(auth)])
 def diagnose_cloud(req:Request,path:str=''):
@@ -340,6 +344,24 @@ def diagnose_strm(req:Request,strm:str,cloud:str):
     return inspect_strm(g.root,strm,cloud,g.settings['STRM_URL_PREFIX'])
 
 
+class AccountUpdate(BaseModel):
+    username: str
+    password: str
+
+@app.get('/api/account',dependencies=[Depends(auth)])
+def account_info(req:Request):
+    return {'username':req.app.state.account.values['username']}
+
+@app.put('/api/account',dependencies=[Depends(auth),Depends(mutation)])
+def account_update(req:Request,b:AccountUpdate):
+    with req.app.state.config_lock:
+        username,password=basic_credentials(req.headers.get('Authorization',''))
+        account=req.app.state.account
+        if not account.check(username,password):
+            raise HTTPException(401,'登录凭证已变化')
+        account.update(b.username,b.password)
+    return {'username':b.username,'detail':'账号已保存，请使用新凭证重新登录'}
+
 @app.get('/api/settings',dependencies=[Depends(auth)])
 def get_settings(req:Request):
     g=req.app.state.g
@@ -359,6 +381,8 @@ async def put_settings(req:Request):
             if g.store.active_count():
                 raise HTTPException(409,'有迁移或核验任务正在运行，请在任务结束后保存配置')
             values=service_settings.merge(g.settings,patch)
+            if values['STRM_SCAN_DIR']!=g.settings['STRM_SCAN_DIR'] and not safe_local(g.root,values['STRM_SCAN_DIR']).is_dir():
+                raise ValueError('所选 STRM 目录不存在或未挂载')
             if g.allow_upload and any(values[k]!=g.settings[k] for k in ('OPENLIST_URL','OPENLIST_TOKEN','CLOUD_PREFIX')):
                 raise HTTPException(409,'上传已启用，更改云端连接前需重新核实出口限速')
             new=copy(g)
