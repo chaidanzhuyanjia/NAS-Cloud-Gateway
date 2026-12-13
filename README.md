@@ -103,3 +103,5 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 
 离线构建工具 tools/build_dsm_shortcut.py 支持指定实际 HTTPS 网关地址和 SPK 版本。沿用已验证的 LocalMoviePilotShortcut 风格 dsmuidir 命名映射、SYNO.SDS 命名、systemd-unit 与启动脚本，只注册入口，不管理容器或数据；生成后仍需在 DSM 实机安装验收。群晖官方 App Config 允许绝对 URL（https://help.synology.com/developer-guide/integrate_dsm/config.html）。
 网关 /dav/ 提供 local 与 cloud 两个只读目录，支持 OPTIONS、PROPFIND Depth 0/1、GET/HEAD、本地 Range 和原云端跳转规则；WebDAV 下载纳入网关流量计量。使用现有账号。当前是受限的只读协议子集，不支持写入、锁定、无限递归；未完成各播放器或群晖原生套件实机适配。
+
+网页设置新增网关发送速率（默认1000 kbps，局域网请求输入节流）；这不保证 OpenList 二次缓存后上传或整机公网流量。tools/egress_limit.py 支持宿主机 HTB 限速方案规划、显式 apply 和 status，使用管理员明确选择的出口接口、LAN CIDR 及真实链路速率，代理端点优先限速。仅支持无自定义根 qdisc 的适用 Linux 网卡，拒绝覆盖现有策略；设置失败尝试删除本工具的 qdisc。DSM tc/flower/HTB 支持、IPv6/多网卡/旁路由真实路径、实际 WAN/LAN 吞吐、掉电恢复均未验证，禁止直接用于生产。Web 服务不获 root 或 Docker socket 权限，不自动执行宿主机限速。只有完成独立实测才能启用上传。

@@ -9,7 +9,7 @@ import re
 DEFAULTS = {
     'OPENLIST_URL': '', 'OPENLIST_TOKEN': '', 'OPENLIST_PUBLIC_URL': '',
     'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
-    'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
+    'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'UPLOAD_RATE_KBPS': '1000', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
     'QB_PATH_PREFIX': '', 'QB_MOUNT_PREFIX': '',
 }
 SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD'}
@@ -43,6 +43,9 @@ def validate(values):
     for host in values['CLOUD_HOSTS'].split(','):
         if host.strip() and not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', host.strip().lower()):
             raise ValueError('云端主机后缀格式错误')
+    rate=values['UPLOAD_RATE_KBPS']
+    if not rate.isascii() or not rate.isdecimal() or not 1<=int(rate)<=1000000:
+        raise ValueError('请输入有效的网关发送速率（kbps）')
     if not values['STRM_SCAN_DIR'] or values['STRM_SCAN_DIR'].startswith('/') or not parts(values['STRM_SCAN_DIR']):
         raise ValueError('STRM 扫描目录必须是媒体根目录下的相对路径')
     for key in ('QB_PATH_PREFIX', 'QB_MOUNT_PREFIX'):

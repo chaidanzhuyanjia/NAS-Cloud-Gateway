@@ -145,7 +145,8 @@ class Gateway:
                 else:
                     self.store.update(i,'uploading',0,size)
                     try:
-                        self.ol.put(cp,p,h,lambda n:progress('uploading',n))
+                        rate=int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125
+                        self.ol.put(cp,p,h,lambda n:progress('uploading',n),rate=rate)
                         outcome='OpenList 上传返回成功（是否秒传未知）'
                     except (httpx.HTTPError,ValueError,OSError):
                         outcome='上传响应异常，重新查询目标（未自动重传）'
@@ -246,7 +247,7 @@ def migration_script(): return FileResponse(Path(__file__).with_name('migration-
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.allow_upload,'cleanup_enabled':False,'cloud_configured':bool(g.ol.token and g.ol.base),'metrics':req.app.state.metrics,'emby_url':g.settings['EMBY_URL'],'openlist_url':g.ol.public}
+    g=req.app.state.g; return {'upload_enabled':g.allow_upload,'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('EGRESS_LIMIT_VERIFIED'),'cloud_configured':bool(g.ol.token and g.ol.base),'metrics':req.app.state.metrics,'emby_url':g.settings['EMBY_URL'],'openlist_url':g.ol.public}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g

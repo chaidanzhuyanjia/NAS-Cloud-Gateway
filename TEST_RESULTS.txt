@@ -25,3 +25,5 @@ Round 9: reconstructed matching backend baseline 47/47 PASS; integrated cleanup_
 Round 9 account/directory: integrated Python regression 54/54 PASS. New account and settings tests cover persisted credential replacement, UTF-8 decoding, and legacy settings migration/path validation. No browser/Docker/NAS test or deployment.
 
 Round 9 DSM/WebDAV: 58/58 integrated Python tests PASS. Offline test SPK created and archive/registration/checksum/icon dimensions verified. Read-only WebDAV auth, PROPFIND, Range, redirect, write rejection and traffic accounting tested with TestClient. Real DSM/client compatibility/browser/Docker NOT RUN.
+
+Round 9 traffic: 60/60 integrated Python tests PASS, compileall PASS. HTB planner/rollback tests use a mocked runner only; no privileged qdisc changes or actual WAN/LAN throughput measurement. NAS/browser/Docker not run.
