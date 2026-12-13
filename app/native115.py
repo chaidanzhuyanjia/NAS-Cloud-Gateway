@@ -10,17 +10,28 @@ PICK = re.compile(r'[A-Za-z0-9]{17}')
 
 
 class Native115:
-    def __init__(self, token, root_cid, transport=None):
-        if not token or not re.fullmatch(r'[0-9]+', root_cid):
+    def __init__(self, token, root_cid, transport=None, tokens=None, refresh=""):
+        if not (token or (tokens and refresh)) or not re.fullmatch(r'[0-9]+', root_cid):
             raise ValueError('请配置115开放平台 Access Token 和对应根目录 CID')
         self.token, self.cid, self.transport = token, root_cid, transport
+        self.tokens, self.refresh = tokens, refresh
 
     def request(self, method, path, **kwargs):
-        with httpx.Client(transport=self.transport, timeout=30, follow_redirects=False, trust_env=False) as c:
-            r = c.request(method, API+path, headers={'Authorization':'Bearer '+self.token}, **kwargs)
-            r.raise_for_status()
-            d = r.json()
-        if not isinstance(d, dict) or d.get('state') is not True:
+        token = self.tokens.access(self.token,self.refresh,transport=self.transport) if self.tokens else self.token
+        def send(t):
+            with httpx.Client(transport=self.transport, timeout=30, follow_redirects=False, trust_env=False) as c:
+                r = c.request(method, API+path, headers={'Authorization':'Bearer '+t}, **kwargs)
+                if r.status_code == 401: return None, True
+                r.raise_for_status(); d = r.json()
+            code = str(d.get('code','')) if isinstance(d,dict) else ''
+            return d, isinstance(d,dict) and d.get('state') is False and (code=='99' or code.startswith('401'))
+        d, rejected = send(token)
+        if rejected and self.tokens and self.refresh:
+            new = self.tokens.access(self.token,self.refresh,rejected=token,transport=self.transport)
+            # A write may have committed despite an invalid response; reconcile instead.
+            if method != 'GET': raise ValueError('115写入响应未确认，已刷新授权，请重新查询目标')
+            d, rejected = send(new)
+        if rejected or not isinstance(d, dict) or d.get('state') is not True:
             raise ValueError('115开放平台请求失败或授权已失效')
         return d
 
@@ -94,7 +105,7 @@ def native_matches(row, size, digest):
 
 def client_from(g):
     cfg=getattr(g,'settings',{})
-    return Native115(cfg.get('PAN115_ACCESS_TOKEN',''),cfg.get('PAN115_ROOT_CID',''))
+    return Native115(cfg.get('PAN115_ACCESS_TOKEN',''),cfg.get('PAN115_ROOT_CID',''),tokens=getattr(g,'pan_tokens',None),refresh=cfg.get('PAN115_REFRESH_TOKEN',''))
 
 
 def run_rapid(g, relative, p, fp, digest):

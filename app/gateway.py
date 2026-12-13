@@ -10,6 +10,7 @@ from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
 from .native115 import run_rapid, client_from
+from .pan_tokens import Tokens
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
@@ -112,7 +113,7 @@ class Gateway:
     def __init__(self,root,cloudprefix,ol,store,allow_upload=False):
         self.root=Path(root);
         if not parts(cloudprefix): raise ValueError('云端范围不能为空')
-        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock(); self.evidence=Evidence(store.path)
+        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock(); self.evidence=Evidence(store.path); self.pan_tokens=Tokens(Path(store.path).with_name('pan115-tokens.json'))
     def submit(self,jobs):
         for j in jobs:
             if j.mode not in ('verify','upload','rapid'): raise ValueError('未知任务')

@@ -118,3 +118,5 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 
 ### Emby 播放观察及跨硬链接做种检查
 可选填写 EMBY_API_URL（含实际 API 前缀）、EMBY_API_KEY、EMBY_STRM_PATH_PREFIX，不改既有 Emby 访问地址。联合预检的播放观察按钮对匹配 STRM 的同一会话/媒体源进行两次只读采样，观察客户端报告播放进度变化；不代表实际解码、云端直连或删除许可。qBittorrent 全部任务（包括暂停）按路径映射检查同 inode，不因存在多个硬链接而跳过检查。生产清理仍禁用。
+
+115独立授权的自动刷新已支持：可选专用Refresh Token，经官方SDK对应的passportapi /open/refreshToken 轮换后持久化至 data/pan115-tokens.json，权限0600；读取请求鉴权失败时可刷新并重试一次，写入不重放。刷新结果不明时停止自动重试。请勿复用正在由OpenList刷新的令牌；同一115账号可使用独立授权，仍需确认账号和CID。真实授权尚未验证。

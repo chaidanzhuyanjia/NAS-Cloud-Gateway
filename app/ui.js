@@ -14,8 +14,8 @@ $('locateLinks').onclick=async()=>{try{const d=await api('/api/diagnostics/links
 $('probe').onclick=async()=>{try{const d=await api('/api/diagnostics/cloud?'+new URLSearchParams({path:$('cloudProbe').value}));defs($('probeResult'),{'结果':d.detail,'路由':d.route||'未确认','候选域名':d.candidate_host||'—','协议':d.candidate_scheme||'—','额外请求头':d.requires_headers==null?'未检查':d.requires_headers?'需要':'不需要','配置提示':d.trust_candidate?'核实该域名确属云端服务后，可在网关设置中填入可信域名；不自动信任。':'—','目录条目':d.total??'—','文件大小':fmt(d.size),'有明确SHA-1':d.sha1_available==null?'未检查':d.sha1_available?'是':'否'});}catch(e){error(e)}};
 $('matchStrm').onclick=async()=>{try{const d=await api('/api/diagnostics/strm?'+new URLSearchParams({strm:$('strmPath').value,cloud:$('strmCloud').value}));defs($('strmResult'),{'结果':d.detail});}catch(e){error(e)}};
 
-const settingKeys=["OPENLIST_URL","OPENLIST_TOKEN","OPENLIST_PUBLIC_URL","CLOUD_PREFIX","CLOUD_HOSTS","EMBY_URL","EMBY_API_URL","EMBY_API_KEY","EMBY_STRM_PATH_PREFIX","STRM_URL_PREFIX","STRM_SCAN_DIR","PAN115_ACCESS_TOKEN","PAN115_ROOT_CID","MP_STRM_ENDPOINT","UPLOAD_RATE_KBPS","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
-const secretKeys=['OPENLIST_TOKEN','QB_PASSWORD','PAN115_ACCESS_TOKEN','EMBY_API_KEY'];
+const settingKeys=["OPENLIST_URL","OPENLIST_TOKEN","OPENLIST_PUBLIC_URL","CLOUD_PREFIX","CLOUD_HOSTS","EMBY_URL","EMBY_API_URL","EMBY_API_KEY","EMBY_STRM_PATH_PREFIX","STRM_URL_PREFIX","STRM_SCAN_DIR","PAN115_ACCESS_TOKEN","PAN115_REFRESH_TOKEN","PAN115_ROOT_CID","MP_STRM_ENDPOINT","UPLOAD_RATE_KBPS","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
+const secretKeys=['OPENLIST_TOKEN','QB_PASSWORD','PAN115_ACCESS_TOKEN','PAN115_REFRESH_TOKEN','EMBY_API_KEY'];
 let settingsGeneration=0;
 function renderSettings(d){
     for(const k of settingKeys){

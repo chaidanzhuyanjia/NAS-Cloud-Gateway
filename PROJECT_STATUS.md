@@ -2,6 +2,8 @@
 
 ## 当前有效状态（优先于下方历史记录）
 
+- 第十一轮基于 7f7135766820070c92f517c99545d2cdcb80a9fd：已实现115独立授权刷新、轮换令牌持久化、鉴权失败读取重试、写入不重放、刷新不确定停止；网页设置新增专用刷新令牌。原始73/73及更新76/76联合测试通过，compileall和Node语法检查通过，已核对实际本地Git blob。未访问真实115；不复用OpenList的轮换刷新令牌，不部署。
+
 - 权威开发分支：dev/deployment-diagnostics HEAD。本轮基线 065b3e26ece9742a05bc6cd8af3b8114b319e1d9，连续实现原生115 hash-only 秒传及 Pickcode 关联、宿主机清理执行原语、Unix socket 限速代理及网页操作、Emby 会话进度诊断、qBittorrent 同 inode 引用保护。
 - 真实执行结果：73/73 Python 联合测试通过，compileall 和 Node 语法检查通过；离线 Chromium 桌面/移动端回归通过。临时文件 unlink 与本地 Unix socket 实际执行；115、Emby、QB、tc 均为模拟服务/命令测试。没有真实 NAS 流量、真实播放、真实秒传或生产删除证明。当前隔离 Linux 无 Docker/Podman，真实 HTTP 浏览器导航此前受环境管理策略限制。
 - 原生秒传需正确的现有115 OAuth Access Token、与OpenList一致的CID，未自动获取或刷新凭证；未命中绝不回退完整文件上传。Pickcode按配置的实际接口匹配。Emby API与STRM路径映射均需实机填写，播放进度只为辅助证据。
