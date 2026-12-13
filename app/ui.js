@@ -1,67 +1,14 @@
 'use strict';
 const $=id=>document.getElementById(id); let source='local',path='',page=1,tab='files',generation=0; const names={files:'文件',jobs:'迁移任务',cleanup:'安全清理',status:'服务状态',settings:'迁移设置'};
-const stages={queued:'排队',hashing:'本地 SHA-1',uploading:'迁移处理中',verifying:'云端核验',verified:'核验通过',blocked:'阻塞',interrupted:'已中断',cancelled:'已取消'};
+const stages={queued:'排队',hashing:'正在计算文件指纹',uploading:'迁移处理中',verifying:'云端核验',verified:'核验通过',blocked:'阻塞',interrupted:'已中断',cancelled:'已取消'};
 function notice(s=''){$('notice').textContent=s}async function api(url,opt={}){const r=await fetch(url,opt);let d=await r.json();if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:'请求失败 '+r.status);return d}const query=(s,p)=>new URLSearchParams({source:s,path:p});function button(s,fn){const b=document.createElement('button');b.textContent=s;b.onclick=fn;return b}function cell(tr,s){const c=tr.insertCell();if(s instanceof Node)c.append(s);else c.textContent=String(s??'—');return c}function fmt(n){if(!Number.isFinite(n))return '—';return n>=1073741824?(n/1073741824).toFixed(2)+' GiB':n>=1048576?(n/1048576).toFixed(1)+' MiB':n+' B'}function error(e){notice(e.message)}
-let visibleFiles=[],fileViewPath='',fileViewSource='local';
-function renderFileRows(){
-    const list=$('entries');list.replaceChildren();
-    const q=$('fileSearch').value.trim().toLocaleLowerCase();
-    const rows=visibleFiles.filter(x=>x.name.toLocaleLowerCase().includes(q));
-    for(const x of rows){
-        const tr=list.insertRow(),full=[fileViewPath,x.name].filter(Boolean).join('/');
-        const label=nameDetail(full,x.is_dir?'文件夹':fmt(x.size));
-        if(x.is_dir){
-            const title=label.querySelector('.fileTitle');
-            const open=button('▸ '+shortName(full),()=>{path=full;page=1;refresh()});open.className='folderName';title.replaceWith(open);
-        }
-        cell(tr,label);const actions=cell(tr,'');actions.className='fileActions';
-        if(fileViewSource==='local')actions.append(migrationControl(full));
-        else if(!x.is_dir)actions.append(button('核验',()=>{show('status');$('cloudProbe').value=full;$('probe').click()}));
-        if(!x.is_dir&&fileViewSource==='local'){
-            const more=document.createElement('details');more.className='rowMore';const summary=document.createElement('summary');summary.textContent='更多';more.append(summary,button('清理预检',()=>openCleanup(full,'')));actions.append(more);
-        }
-    }
-    if(!rows.length){const tr=list.insertRow(),td=cell(tr,'没有匹配的文件');td.colSpan=2}
-}
-$('fileSearch').oninput=renderFileRows;
-async function files(){
-    $('chooseDestination').hidden=true;const id=++generation,s=source,p=path,pg=page;const list=$('entries');
-    visibleFiles=[];$('fileSearch').value='';list.replaceChildren();list.setAttribute('aria-busy','true');$('prev').disabled=true;$('next').disabled=true;
-    $('path').textContent='/'+p;$('page').textContent='正在读取…';for(const key of ['local','cloud'])$(key).setAttribute('aria-pressed',String(key===s));
-    let d;try{d=await api('/api/list?'+query(s,p)+'&page='+pg)}finally{if(id===generation){list.removeAttribute('aria-busy');if(!d)$('page').textContent='读取失败'}}
-    if(id!==generation||tab!=='files')return;
-    $('chooseDestination').hidden=s!=='cloud';$('path').textContent='/'+p;
-    $('page').textContent=s==='cloud'?'第 '+pg+' 页 · 搜索本页':'共 '+d.content.length+' 项';
-    $('prev').disabled=s!=='cloud'||pg===1;$('next').disabled=s!=='cloud'||typeof d.total!=='number'||pg*100>=d.total;
-    visibleFiles=d.content;fileViewPath=p;fileViewSource=s;renderFileRows();
-}
+async function files(){}
 let jobOffset=0,jobGeneration=0;
-async function jobs(){
-    const n=++jobGeneration,filter=$('jobFilter').value;
-    const d=await api('/api/jobs/page?'+new URLSearchParams({limit:50,offset:jobOffset,state:filter}));
-    if(n!==jobGeneration||tab!=='jobs')return;
-    if(jobOffset>0&&!d.rows.length){jobOffset=Math.max(0,jobOffset-50);return jobs()}
-    $('jobSummary').textContent=Object.entries(d.counts).map(([k,v])=>(stages[k]||k)+' '+v).join(' · ');
-    $('jobPage').textContent='共 '+d.total+' 条 · 第 '+(Math.floor(jobOffset/50)+1)+' 页';
-    $('jobPrev').disabled=jobOffset===0;$('jobNext').disabled=jobOffset+50>=d.total;
-    const body=$('jobrows'),opened=new Set([...body.querySelectorAll('tr')].filter(r=>r.querySelector('details[open]')).map(r=>r.dataset.job));
-    body.replaceChildren();
-    for(const x of d.rows){
-        const tr=body.insertRow();tr.dataset.job=x.id;
-        const label=nameDetail(x.local,'到115 / '+leaf(x.cloud));label.querySelector('.pathDetail div').textContent=x.local+' → '+x.cloud;
-        const pr=document.createElement('progress');pr.max=100;pr.value=x.total?Math.min(100,100*x.done/x.total):0;label.append(pr,' '+Math.round(pr.value)+'%');cell(tr,label);
-        const actions=cell(tr,stages[x.state]||x.state);actions.className='jobActions';
-        if(x.detail){const more=document.createElement('details');more.className='pathDetail';const sum=document.createElement('summary');sum.textContent='结果详情';const info=document.createElement('div');info.textContent=x.detail;more.append(sum,info);actions.append(more)}
-        if(x.state==='queued')actions.append(button('取消排队',async()=>{try{await api('/api/jobs/'+encodeURIComponent(x.id)+'/cancel',{method:'POST',headers:{'X-Gateway-Action':'1'}});await jobs()}catch(e){error(e)}}));
-        if(['interrupted','blocked','cancelled'].includes(x.state))actions.append(button('重新核验',()=>reverify(x).catch(error)));
-        if(x.state==='verified')actions.append(button('清理证据',()=>showEvidence(x).catch(error)));
-        if(opened.has(x.id))for(const detail of tr.querySelectorAll('details'))detail.open=true;
-    }
-}
+async function jobs(){}
 $('jobFilter').onchange=()=>{jobOffset=0;jobs().catch(error)};$('jobPrev').onclick=()=>{jobOffset=Math.max(0,jobOffset-50);jobs().catch(error)};$('jobNext').onclick=()=>{jobOffset+=50;jobs().catch(error)};
 function defs(el,data){el.replaceChildren();for(const [k,v] of Object.entries(data)){let dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=String(v);el.append(dt,dd)}}
 async function status(){const d=await api('/api/status');defs($('statusrows'),{'云端配置':d.cloud_configured?'已填写（非连通验证）':'未配置','普通上传':d.upload_enabled?'已启用（依赖出口验证）':'禁用','自动删除':'禁用','网关发送速率':d.gateway_upload_kbps+' kbps','原生限速验收':d.egress_verified?'已记录实测，非实时测量':'未核验'})}
-function refresh(){notice();return ({files,jobs,status,settings,cleanup:async()=>{}}[tab])().catch(error)}function show(t){tab=t;$('heading').textContent=names[t];for(const k of Object.keys(names))$(k).hidden=k!==t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.dataset.tab===t);if(t==='jobs')loadMigrationModes();refresh()}for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.tab);$('refresh').onclick=refresh;for(const s of ['local','cloud'])$(s).onclick=()=>{source=s;path='';page=1;refresh()};$('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');page=1;refresh()};$('prev').onclick=()=>{page=Math.max(1,page-1);refresh()};$('next').onclick=()=>{page++;refresh()};$('submit').onclick=async()=>{notice();try{const rows=$('batch').value.split('\n').filter(s=>s.trim()).map(s=>{let a=s.split('\t');if(a.length!==2||!a[0]||!a[1])throw new Error('每行必须有两个路径，以 Tab 分隔');return {local:a[0],cloud:a[1],mode:$('mode').value}});$('submit').disabled=true;const r=await api('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({jobs:rows})});notice('已加入 '+r.ids.length+' 个任务');await jobs()}catch(e){error(e)}finally{$('submit').disabled=false}};$('inspect').onclick=async()=>{notice();try{const d=await api('/api/cleanup-preview?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('inspection'),{'文件大小':fmt(d.size),'已分配空间（不代表可释放量）':fmt(d.allocated_bytes),'inode':d.inode,'硬链接数':d.hardlinks,'做种检查':d.qb,'是否可删除':'否','原因':d.reason})}catch(e){error(e)}};setInterval(()=>{if(tab==='jobs'&&!document.querySelector('#jobrows details[open]'))jobs().catch(error)},2000);
+function refresh(){notice();return ({files,jobs,status,settings,cleanup:async()=>{}}[tab])().catch(error)}function show(t){tab=t;window.scrollTo(0,0);$('heading').textContent=names[t];for(const k of Object.keys(names))$(k).hidden=k!==t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.dataset.tab===t);if(t==='jobs')loadMigrationModes();refresh()}for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.tab);$('refresh').onclick=()=>{if(tab==='jobs')loadMigrationModes();return refresh()};for(const s of ['local','cloud'])$(s).onclick=()=>{source=s;path='';page=1;refresh()};$('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');page=1;refresh()};$('prev').onclick=()=>{page=Math.max(1,page-1);refresh()};$('next').onclick=()=>{page++;refresh()};$('submit').onclick=async()=>{notice();try{const rows=$('batch').value.split('\n').filter(s=>s.trim()).map(s=>{let a=s.split('\t');if(a.length!==2||!a[0]||!a[1])throw new Error('每行必须有两个路径，以 Tab 分隔');return {local:a[0],cloud:a[1],mode:$('mode').value}});$('submit').disabled=true;const r=await api('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({jobs:rows})});notice('已加入 '+r.ids.length+' 个任务');await jobs()}catch(e){error(e)}finally{$('submit').disabled=false}};$('inspect').onclick=async()=>{notice();try{const d=await api('/api/cleanup-preview?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('inspection'),{'文件大小':fmt(d.size),'已分配空间（不代表可释放量）':fmt(d.allocated_bytes),'inode':d.inode,'硬链接数':d.hardlinks,'做种检查':d.qb,'是否可删除':'否','原因':d.reason})}catch(e){error(e)}};setInterval(()=>{if(tab==='jobs')jobs().catch(error)},2000);
 
 $('locateLinks').onclick=async()=>{try{const d=await api('/api/diagnostics/links?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('linkInspection'),{'已找到路径':d.paths.join('；')||'无','预期链接数':d.expected,'扫描条目':d.examined,'扫描完整且全部定位':d.all_links_located?'是':'否','扫描中断':d.scan_truncated?'是':'否','扫描错误':d.scan_errors});}catch(e){error(e)}};
 $('probe').onclick=async()=>{try{const d=await api('/api/diagnostics/cloud?'+new URLSearchParams({path:$('cloudProbe').value}));defs($('probeResult'),{'结果':d.detail,'路由':d.route||'未确认','候选域名':d.candidate_host||'—','协议':d.candidate_scheme||'—','额外请求头':d.requires_headers==null?'未检查':d.requires_headers?'需要':'不需要','配置提示':d.trust_candidate?'核实该域名确属云端服务后，可在网关设置中填入可信域名；不自动信任。':'—','目录条目':d.total??'—','文件大小':fmt(d.size),'有明确SHA-1':d.sha1_available==null?'未检查':d.sha1_available?'是':'否'});}catch(e){error(e)}};

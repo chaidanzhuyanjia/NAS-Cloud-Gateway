@@ -1,119 +1,191 @@
-// Compact migration workflow. Exact paths stay in state and expandable details.
-const migrationSources=new Set();
-let migrationDestination=null,migrationPreview=null,migrationGeneration=0,planPage=0,modeGeneration=0;
-let migrationModes={upload:false,rapid:false,loaded:false},migrationBusy=false;
+// File picker and migration workflow. Display labels never replace exact stored paths.
+const migrationSources = new Set();
+let migrationDestination = null, migrationPreview = null, migrationGeneration = 0;
+let migrationModes = {loaded:false,upload:false,rapid:false}, migrationBusy = false;
+let modeGeneration=0, planPage=0, selectionPage=0, localPage=0, fileQuery='', pickerKind='source', savedSourcePath='';
+let pickerRows=[], pickerReady=false, pickerTotal=0, pickerSequence=0, previousRequest='', modeChosen=false;
 const leaf=p=>String(p).split('/').filter(Boolean).pop()||'根目录';
 function shortName(p){
-    const name=leaf(p);
-    // Preserve exact original in expandable detail; only abbreviate clearly tagged release names.
-    const m=name.match(/^(.+?)[. _-]+((?:19|20)\d{2})[. _-]+(?:(?:2160|1080|720)p|UHD|BluRay|WEB[-.]?DL)(?:[. _-]|$)/i);
-    return m?m[1].replace(/\./g,' ')+' ('+m[2]+')':name;
+    const n=leaf(p).replace(/\s*\[tmdbid=\d+\]/ig,'');
+    const m=n.match(/^(.+?)[. _-]+((?:19|20)\d{2})[. _-]+(?:(?:2160|1080|720)p|UHD|BluRay|WEB[-.]?DL)(?:[. _-]|$)/i);
+    return m?m[1].replace(/\./g,' ')+' ('+m[2]+')':n;
 }
+function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function nameDetail(p,secondary){
-    const wrap=document.createElement('div');wrap.className='nameBlock';
-    const title=document.createElement('span');title.className='fileTitle';title.textContent=shortName(p);wrap.append(title);
-    if(secondary){const sub=document.createElement('small');sub.className='fileMeta';sub.textContent=secondary;wrap.append(sub)}
-    const detail=document.createElement('details');detail.className='pathDetail';
-    const sum=document.createElement('summary');sum.textContent='完整名称 / 路径';
-    const text=document.createElement('div');text.textContent=p;detail.append(sum,text);wrap.append(detail);
-    return wrap;
+    const w=node('div','nameBlock'), title=node('span','fileTitle',shortName(p));w.append(title);
+    if(secondary){const tags=[...new Set(leaf(p).match(/2160p|1080p|720p|Dolby[ ._-]?Vision|HDR10\+?|HDR|HEVC|BluRay|WEB[-.]?DL/ig)||[])].slice(0,3);w.append(node('small','fileMeta',secondary+(tags.length?' · '+tags.join(' · '):'')))}
+    const d=node('details','pathDetail'),s=node('summary','', '完整名称'),v=node('div','',p);d.append(s,v);w.append(d);return w;
 }
 function invalidateMigration(){
     migrationGeneration++;migrationPreview=null;planPage=0;
-    $('planRows').replaceChildren();$('planSummary').textContent='';
-    $('planDetails').hidden=true;$('planDetails').open=false;$('submitPlan').disabled=true;
+    $('planRows').replaceChildren();$('planSummary').textContent='';$('planDetails').hidden=true;$('planDetails').open=false;
+    $('submitPlan').hidden=true;$('submitPlan').disabled=true;
 }
 function renderModes(){
     for(const id of ['planMode','mode']){
-        const el=$(id);
-        for(const o of el.options){
-            if(o.value==='upload')o.disabled=!migrationModes.upload;
-            if(o.value==='rapid')o.disabled=!migrationModes.rapid;
-        }
-        if(el.selectedOptions[0]?.disabled)el.value=migrationModes.upload?'upload':'verify';
+        const e=$(id);for(const o of e.options){if(o.value==='upload')o.disabled=!migrationModes.upload;if(o.value==='rapid'){o.disabled=!migrationModes.rapid;o.hidden=!migrationModes.rapid}}
+        if(e.selectedOptions[0]?.disabled)e.value=migrationModes.upload?'upload':'verify';
     }
     const mode=$('planMode').value;
-    $('modeHint').textContent=!migrationModes.loaded?'正在检查可用的迁移方式…':
-        mode==='upload'?'由 OpenList 优先尝试秒传，未命中按已验证限速上传。':
-        mode==='rapid'?'只尝试秒传，未命中不上传文件。':
-        '仅核对云端已有文件，不上传。'+(!migrationModes.rapid?' 独立仅秒传尚未配置。':'')+(!migrationModes.upload?' 普通迁移暂不可用。':'');
-    $('submitPlan').textContent=mode==='verify'?'开始核验':mode==='rapid'?'开始秒传':'开始迁移';
+    $('modeHint').textContent=!migrationModes.loaded?'正在检查迁移服务…':mode==='upload'?'优先尝试秒传；未命中时限速上传。':mode==='rapid'?'未命中时跳过，不发送完整文件。':migrationModes.upload?'只检查已有云端文件。':'普通迁移暂不可用，仅可核验已有文件。';
+    $('modeCurrent').textContent=mode==='upload'?'自动迁移':mode==='rapid'?'仅秒传':'仅核验';
+    $('submitPlan').textContent=mode==='verify'?'确认核验':mode==='rapid'?'确认秒传':'确认迁移';
+    $('previewPlan').textContent=mode==='verify'?'检查核验计划':'检查迁移计划';
 }
 async function loadMigrationModes(){
     const n=++modeGeneration;
     try{
-        const d=await api('/api/settings');
-        if(n!==modeGeneration)return;
-        const v=d.values||{};
-        const next={loaded:true,upload:d.upload_enabled===true,rapid:!!(v.PAN115_ACCESS_TOKEN_SET&&String(v.PAN115_ROOT_CID||'').match(/^\d+$/))};
-        const first=!migrationModes.loaded;const prior=$('planMode').value;
-        migrationModes=next;
-        if(first&&next.upload)$('planMode').value='upload';
-        renderModes();
-        if(prior!==$('planMode').value)invalidateMigration();
-    }catch(e){
-        if(n!==modeGeneration)return;
-        migrationModes={loaded:true,upload:false,rapid:false};renderModes();invalidateMigration();
-    }finally{if(n===modeGeneration)renderMigration()}
+        const d=await api('/api/settings');if(n!==modeGeneration)return;
+        const v=d.values||{},prior=$('planMode').value;
+        migrationModes={loaded:true,upload:d.upload_enabled===true,rapid:!!((v.PAN115_ACCESS_TOKEN_SET||v.PAN115_REFRESH_TOKEN_SET)&&/^\d+$/.test(String(v.PAN115_ROOT_CID??'')))};
+        if(!modeChosen&&migrationModes.upload)$('planMode').value='upload';
+        renderModes();if(prior!==$('planMode').value)invalidateMigration();
+    }catch(e){if(n!==modeGeneration)return;migrationModes={loaded:true,upload:false,rapid:false};renderModes();invalidateMigration()}
+    finally{if(n===modeGeneration)renderMigration()}
+}
+function selectionChanged(){selectionPage=0;invalidateMigration();renderMigration();renderSelection();if(tab==='files')renderPickerRows()}
+function toggleSource(p){
+    if(migrationBusy)return;
+    if(migrationSources.has(p))migrationSources.delete(p);
+    else{
+        if([...migrationSources].some(x=>p.startsWith(x+'/'))){notice('已选上级文件夹，无需重复选择');return}
+        for(const x of [...migrationSources])if(x.startsWith(p+'/'))migrationSources.delete(x);
+        migrationSources.add(p);
+    }
+    selectionChanged();
+}
+function migrationControl(p){
+    const selected=migrationSources.has(p),inherited=[...migrationSources].some(x=>p.startsWith(x+'/'));
+    const b=button(inherited?'已包含':selected?'已选':'选择',()=>toggleSource(p));b.className='pickButton';b.disabled=inherited||migrationBusy;
+    b.setAttribute('aria-pressed',String(selected||inherited));b.setAttribute('aria-label',(selected?'取消选择 ':'选择 ')+leaf(p));return b;
+}
+function renderSelection(){
+    const n=migrationSources.size,list=$('selectedSources');list.replaceChildren();
+    if(!$('sourceDetails').open)return;
+    selectionPage=Math.min(selectionPage,Math.max(0,Math.ceil(n/20)-1));
+    for(const p of [...migrationSources].slice(selectionPage*20,selectionPage*20+20)){
+        const row=node('div','selectionRow');row.append(nameDetail(p),button('移除',()=>toggleSource(p)));list.append(row);
+    }
+    $('selectionPage').textContent=(selectionPage+1)+' / '+Math.max(1,Math.ceil(n/20));$('selectionPrev').disabled=selectionPage===0;$('selectionNext').disabled=(selectionPage+1)*20>=n;
 }
 function renderMigration(){
     const n=migrationSources.size;
-    $('migrationCount').textContent='已选 '+n+' 项';
-    $('sourceSummary').textContent=n?'已选 '+n+' 项':'未选择';
-    $('viewMigration').disabled=!n;
-    $('clearSources').disabled=!n||migrationBusy;
-    $('sourceDetails').hidden=!n;
-    $('selectedSources').replaceChildren();
-    if($('sourceDetails').open){
-        for(const p of migrationSources){
-            const row=document.createElement('div');row.className='selectionRow';
-            row.append(nameDetail(p),button('移除',()=>{migrationSources.delete(p);invalidateMigration();renderMigration()}));$('selectedSources').append(row);
-        }
-    }
-    const dest=$('selectedDestination');dest.replaceChildren();
-    if(migrationDestination===null)dest.textContent='请选择保存位置';
-    else dest.append(nameDetail('/'+migrationDestination,'115 目标文件夹'));
-    const mode=$('planMode').value;
-    const allowed=mode==='verify'||(mode==='upload'&&migrationModes.upload)||(mode==='rapid'&&migrationModes.rapid);
+    $('migrationCount').textContent='已选 '+n+' 项';$('sourceSummary').textContent=n?'已选 '+n+' 项':'未选择';
+    $('viewMigration').disabled=!n||migrationBusy;$('clearSources').disabled=!n||migrationBusy;
+    $('sourceDetails').hidden=!n;if(!n)$('sourceDetails').open=false;
+    $('selectedDestination').textContent=migrationDestination===null?'请选择保存位置':'115 / '+(migrationDestination||'根目录');
+    $('selectedDestination').title=migrationDestination===null?'':('/'+migrationDestination);
+    $('browseSource').disabled=migrationBusy;$('browseTarget').disabled=migrationBusy;$('planMode').disabled=migrationBusy;
+    const m=$('planMode').value,allowed=m==='verify'||(m==='upload'&&migrationModes.upload)||(m==='rapid'&&migrationModes.rapid);
     $('previewPlan').disabled=migrationBusy||!n||migrationDestination===null||!migrationModes.loaded||!allowed;
-    $('submitPlan').disabled=migrationBusy||!migrationPreview||!allowed;
-}
-function migrationControl(p){
-    const b=button(migrationSources.has(p)?'已选':'选择迁移',()=>{
-        if(migrationSources.has(p))migrationSources.delete(p);
-        else{
-            if([...migrationSources].some(x=>p.startsWith(x+'/'))){notice('上级文件夹已选，不需要重复选择');return}
-            for(const x of [...migrationSources])if(x.startsWith(p+'/'))migrationSources.delete(x);
-            migrationSources.add(p);
-        }
-        invalidateMigration();renderMigration();
-        if(typeof renderFileRows==='function')renderFileRows();
-    });
-    b.setAttribute('aria-pressed',String(migrationSources.has(p)));return b;
+    $('submitPlan').hidden=!migrationPreview;$('submitPlan').disabled=migrationBusy||!migrationPreview||!allowed;
 }
 function renderPlanRows(){
-    const d=migrationPreview?.result;if(!d)return;
-    $('planRows').replaceChildren();
+    const d=migrationPreview?.result;if(!d)return;$('planRows').replaceChildren();
     for(const r of d.rows.slice(planPage*30,planPage*30+30)){
-        const tr=$('planRows').insertRow(),label=nameDetail(r.local,'目标：'+leaf(r.cloud));
-        const detail=label.querySelector('.pathDetail div');detail.textContent=r.local+' → '+d.cloud_prefix.replace(/\/$/,'')+'/'+r.cloud;
+        const tr=$('planRows').insertRow(),label=nameDetail(r.local,'到：'+leaf(r.cloud));
+        label.querySelector('.pathDetail div').textContent=r.local+' → '+d.cloud_prefix.replace(/\/$/,'')+'/'+r.cloud;
         cell(tr,label);cell(tr,fmt(r.size));
     }
-    $('planPage').textContent=(planPage+1)+' / '+Math.max(1,Math.ceil(d.rows.length/30));
-    $('planPrev').disabled=planPage===0;$('planNext').disabled=(planPage+1)*30>=d.rows.length;
+    $('planPage').textContent=(planPage+1)+' / '+Math.max(1,Math.ceil(d.rows.length/30));$('planPrev').disabled=planPage===0;$('planNext').disabled=(planPage+1)*30>=d.rows.length;
+}
+function setPicker(kind){
+    if(migrationBusy)return;
+    if(source==='local')savedSourcePath=path;
+    pickerKind=kind;source=kind==='target'?'cloud':'local';path=kind==='target'?(migrationDestination??''):savedSourcePath;
+    page=1;localPage=0;fileQuery='';previousRequest='';show('files');
+}
+function filteredPicker(){return pickerRows.filter(x=>x.name.toLocaleLowerCase().includes(fileQuery.toLocaleLowerCase())&&(pickerKind!=='target'||x.is_dir))}
+function renderPickerRows(){
+    const rows=filteredPicker(),list=$('entries');list.replaceChildren();
+    const shown=source==='local'?rows.slice(localPage*50,localPage*50+50):rows;
+    for(const x of shown){
+        const full=[path,x.name].filter(Boolean).join('/'),tr=list.insertRow();
+        const label=nameDetail(full,x.is_dir?'文件夹':fmt(x.size));
+        if(x.is_dir){const b=button('▸ '+shortName(full),()=>{path=full;page=1;localPage=0;fileQuery='';refresh()});b.className='folderName';label.querySelector('.fileTitle').replaceWith(b)}
+        cell(tr,label);const a=cell(tr,'');a.className='fileActions';
+        if(pickerKind==='source')a.append(migrationControl(full));else if(x.is_dir){const b=button('打开',()=>{path=full;page=1;localPage=0;fileQuery='';refresh()});a.append(b)}
+    }
+    if(!shown.length){const tr=list.insertRow(),td=cell(tr,pickerReady?'没有符合条件的项目':'正在读取…');td.colSpan=2}
+    $('page').textContent=source==='local'?'共 '+rows.length+' 项 · '+(localPage+1)+' / '+Math.max(1,Math.ceil(rows.length/50)):'第 '+page+' 页 · 搜索本页';
+    $('prev').disabled=!pickerReady||(source==='local'?localPage===0:page===1);
+    $('next').disabled=!pickerReady||(source==='local'?(localPage+1)*50>=rows.length:page*100>=pickerTotal);
+    $('selectPage').hidden=pickerKind!=='source';$('selectPage').disabled=!pickerReady||!shown.length||migrationBusy;
+    $('selectPage').textContent=shown.length&&shown.every(x=>migrationSources.has([path,x.name].filter(Boolean).join('/')))?'取消本页全选':'全选本页';
+    $('chooseDestination').disabled=!pickerReady||migrationBusy;
+}
+async function pickerFiles(){
+    const n=++pickerSequence,s=source,p=path,pg=page,key=s+'\n'+p+'\n'+pg;
+    if(key!==previousRequest){fileQuery='';localPage=0;previousRequest=key}
+    pickerReady=false;pickerRows=[];pickerTotal=0;
+    $('fileSearch').value=fileQuery;$('path').textContent=(s==='local'?'群晖':'115')+' / '+(p||'根目录');
+    $('path').title='/'+p;$('up').disabled=!p;
+    $('pickerTitle').textContent=pickerKind==='target'?'选择115保存位置':'选择要迁移的文件';
+    $('sourceDock').hidden=pickerKind!=='source';$('targetDock').hidden=pickerKind!=='target';
+    for(const k of ['local','cloud'])$(k).setAttribute('aria-pressed',String(k===s));
+    renderPickerRows();$('entries').setAttribute('aria-busy','true');
+    try{
+        const d=await api('/api/list?'+query(s,p)+'&page='+pg);
+        if(n!==pickerSequence||tab!=='files'||source!==s||path!==p||page!==pg)return;
+        pickerRows=d.content||[];pickerTotal=typeof d.total==='number'?d.total:pickerRows.length;pickerReady=true;renderPickerRows();
+    }catch(e){if(n===pickerSequence&&tab==='files'){$('page').textContent='读取失败';$('entries').replaceChildren();const td=cell($('entries').insertRow(),'读取失败，请刷新重试');td.colSpan=2;error(e)}}
+    finally{if(n===pickerSequence)$('entries').removeAttribute('aria-busy')}
+}
+let jobsLoading=false,lastJobSignature='';
+async function compactJobs(){
+    if(jobsLoading)return;jobsLoading=true;
+    const filter=$('jobFilter').value,offset=jobOffset;
+    try{
+        const d=await api('/api/jobs/page?'+new URLSearchParams({limit:50,offset,state:filter}));
+        if(tab!=='jobs'||filter!==$('jobFilter').value||offset!==jobOffset)return;
+        if(offset>0&&!d.rows.length){jobOffset=Math.max(0,offset-50);return}
+        $('jobSummary').textContent=Object.entries(d.counts).map(([k,v])=>(stages[k]||k)+' '+v).join(' · ')||'还没有迁移任务';
+        $('jobPage').textContent='共 '+d.total+' 条 · 第 '+(Math.floor(offset/50)+1)+' 页';
+        $('jobPrev').disabled=offset===0;$('jobNext').disabled=offset+50>=d.total;
+        const signature=JSON.stringify(d.rows);if(signature===lastJobSignature)return;lastJobSignature=signature;
+        const body=$('jobrows'),opened=new Set();
+        for(const tr of body.rows)for(const [i,detail] of [...tr.querySelectorAll('details')].entries())if(detail.open)opened.add(tr.dataset.job+':'+i);
+        body.replaceChildren();
+        for(const x of d.rows){
+            const tr=body.insertRow();tr.dataset.job=x.id;
+            const label=nameDetail(x.local,'到115 / '+leaf(x.cloud));label.querySelector('.pathDetail div').textContent=x.local+' → '+x.cloud;
+            if(['hashing','uploading','verifying','verified'].includes(x.state)){
+                const pr=node('progress');pr.max=100;pr.value=x.state==='verified'?100:x.total?Math.min(100,100*x.done/x.total):0;label.append(pr,node('small','fileMeta',(x.state==='verified'?'已核验':'当前阶段')+' '+Math.round(pr.value)+'%'));
+            }
+            cell(tr,label);const a=cell(tr,stages[x.state]||x.state);a.className='jobActions';
+            if(x.detail){const detail=node('details','pathDetail');detail.append(node('summary','', '结果详情'),node('div','',x.detail));a.append(detail)}
+            if(x.state==='queued')a.append(button('取消排队',async()=>{try{await api('/api/jobs/'+encodeURIComponent(x.id)+'/cancel',{method:'POST',headers:{'X-Gateway-Action':'1'}});await jobs()}catch(e){error(e)}}));
+            if(['interrupted','blocked','cancelled'].includes(x.state))a.append(button('重新核验',()=>reverify(x).catch(error)));
+            if(x.state==='verified')a.append(button('安全清理',()=>showEvidence(x).catch(error)));
+            for(const [i,detail] of [...tr.querySelectorAll('details')].entries())detail.open=opened.has(x.id+':'+i);
+        }
+    }finally{jobsLoading=false}
 }
 function initMigration(){
-    $('viewMigration').onclick=()=>{renderMigration();show('jobs')};
-    $('browseSource').onclick=()=>{source='local';path='';page=1;show('files')};
-    $('browseTarget').onclick=()=>{source='cloud';path='';page=1;show('files')};
-    $('chooseDestination').onclick=()=>{if(source!=='cloud')return;migrationDestination=path;invalidateMigration();renderMigration();show('jobs')};
-    $('clearSources').onclick=()=>{migrationSources.clear();invalidateMigration();renderMigration()};
-    $('sourceDetails').ontoggle=renderMigration;
-    $('planMode').onchange=()=>{invalidateMigration();renderModes();renderMigration()};
-    $('planPrev').onclick=()=>{planPage=Math.max(0,planPage-1);renderPlanRows()};
-    $('planNext').onclick=()=>{planPage++;renderPlanRows()};
+    // Replace the legacy browser implementation; all other API routes remain untouched.
+    files=pickerFiles;jobs=compactJobs;
+    $('local').onclick=()=>setPicker('source');$('cloud').onclick=()=>setPicker('target');
+    $('up').onclick=()=>{if(!path)return;path=path.split('/').slice(0,-1).join('/');page=1;localPage=0;fileQuery='';refresh()};
+    $('fileSearch').oninput=()=>{fileQuery=$('fileSearch').value.trim();localPage=0;renderPickerRows()};
+    $('prev').onclick=()=>{if(source==='local'){localPage=Math.max(0,localPage-1);renderPickerRows()}else{page=Math.max(1,page-1);refresh()}};
+    $('next').onclick=()=>{if(source==='local'){localPage++;renderPickerRows()}else{page++;refresh()}};
+    $('selectPage').onclick=()=>{
+        if(!pickerReady||migrationBusy)return;
+        const all=filteredPicker().slice(localPage*50,localPage*50+50).map(x=>[path,x.name].filter(Boolean).join('/'));
+        const remove=all.every(x=>migrationSources.has(x));
+        for(const p of all){if(remove)migrationSources.delete(p);else if(![...migrationSources].some(x=>p.startsWith(x+'/'))){for(const x of [...migrationSources])if(x.startsWith(p+'/'))migrationSources.delete(x);migrationSources.add(p)}}
+        selectionChanged();
+    };
+    $('viewMigration').onclick=()=>{if(source==='local')savedSourcePath=path;renderMigration();show('jobs')};
+    $('browseSource').onclick=()=>setPicker('source');$('browseTarget').onclick=()=>setPicker('target');
+    $('chooseDestination').onclick=()=>{if(!pickerReady||source!=='cloud'||migrationBusy)return;migrationDestination=path;invalidateMigration();renderMigration();show('jobs')};
+    $('cancelTarget').onclick=()=>show('jobs');
+    $('clearSources').onclick=()=>{migrationSources.clear();selectionChanged()};
+    $('sourceDetails').ontoggle=renderSelection;$('selectionPrev').onclick=()=>{selectionPage--;renderSelection()};$('selectionNext').onclick=()=>{selectionPage++;renderSelection()};
+    $('planMode').onchange=()=>{modeChosen=true;invalidateMigration();renderModes();renderMigration()};
+    $('planPrev').onclick=()=>{planPage=Math.max(0,planPage-1);renderPlanRows()};$('planNext').onclick=()=>{planPage++;renderPlanRows()};
     $('previewPlan').onclick=async()=>{
-        invalidateMigration();const generation=migrationGeneration;
+        if(migrationBusy)return;invalidateMigration();const generation=migrationGeneration;
         const data={sources:[...migrationSources],destination:migrationDestination,mode:$('planMode').value};
         migrationBusy=true;renderMigration();notice();$('planSummary').textContent='正在检查文件…';
         try{
@@ -122,22 +194,17 @@ function initMigration(){
             migrationPreview={request:{...data,revision:d.revision},result:d};
             $('planSummary').textContent=d.count+' 个文件 · '+fmt(d.logical_bytes)+(d.skipped?' · 跳过 '+d.skipped+' 项':'')+' · 等待确认';
             $('planDetails').hidden=false;renderPlanRows();
-        }catch(e){if(generation===migrationGeneration){$('planSummary').textContent='检查失败';error(e)}}finally{migrationBusy=false;renderMigration()}
+        }catch(e){if(generation===migrationGeneration){$('planSummary').textContent='检查失败，请重试';error(e)}}finally{migrationBusy=false;renderMigration()}
     };
     $('submitPlan').onclick=async()=>{
-        if(!migrationPreview||migrationBusy)return;
-        const data=migrationPreview.request;
+        if(!migrationPreview||migrationBusy)return;const data=migrationPreview.request;
         migrationBusy=true;renderMigration();notice();
         try{
             const d=await api('/api/migration/submit',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(data)});
-            invalidateMigration();notice('已加入 '+d.ids.length+' 个任务');
-            for(const p of data.sources)migrationSources.delete(p);
-            renderMigration();await jobs();$('jobSummary').scrollIntoView({block:'nearest'});
+            invalidateMigration();for(const p of data.sources)migrationSources.delete(p);renderSelection();notice('已提交 '+d.ids.length+' 个文件；本地文件未删除');
+            await jobs();if(tab==='jobs')$('jobSummary').scrollIntoView({block:'start'});
         }catch(e){invalidateMigration();error(e)}finally{migrationBusy=false;renderMigration()}
     };
-    $('checkMounts').onclick=async()=>{
-        const b=$('checkMounts');b.disabled=true;notice();
-        try{const d=await api('/api/migration/mounts');$('mountRows').replaceChildren();for(const r of d.directories){const tr=$('mountRows').insertRow();cell(tr,r.path);cell(tr,r.mount_detected?'独立挂载':'普通目录 / 未识别');cell(tr,r.readable?'可读取':'读取失败')}if(!d.directories.length)notice('媒体根目录下没有发现可显示的子目录')}catch(e){error(e)}finally{b.disabled=false}
-    };
+    $('checkMounts').onclick=async()=>{const b=$('checkMounts');b.disabled=true;notice();try{const d=await api('/api/migration/mounts');$('mountRows').replaceChildren();for(const r of d.directories){const tr=$('mountRows').insertRow();cell(tr,r.path);cell(tr,r.mount_detected?'独立挂载':'普通目录');cell(tr,r.readable?'可读取':'读取失败')}}catch(e){error(e)}finally{b.disabled=false}};
     renderModes();renderMigration();
 }

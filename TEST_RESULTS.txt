@@ -55,3 +55,5 @@ Migration-only egress change: 91/91 integrated unittest PASS, compileall and bot
 DSM setns update: user screenshot confirms dedicated OpenList running/HTTP 200 and real temporary isolated HTB installation/removal; no traffic. 92/92 local unittest PASS, compileall PASS, including child rejection of current network namespace. New formal agent not yet installed or measured.
 
 2026-12-13 real NAS: screenshot shows OpenList 115 Open random 4MiB upload HTTP/business 200 in 36.1s, ~0.93 Mbps payload, steady interface samples 0.957–1.010 Mbps; HTB caused connectivity failure, retired. New native-policy regression source added; full suite not yet executed for this revision.
+
+Local Chromium 144 actual browser with isolated mock API and tested migration core: PASS at 390x844, 360x640, 1280x800. 125 long filenames, 50/page, 49 retained selections, 98 preview rows, 30/page, failed preview and stale revision recovery, detail-open progress refresh, exact original paths, cleanup navigation and overflow. No real cloud writes or cleanup execution. Full ASGI regression not yet run for this revision.
