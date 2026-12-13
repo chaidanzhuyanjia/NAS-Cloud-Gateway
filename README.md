@@ -46,3 +46,25 @@
 - STRM 校验仅支持已确认的 URL 路径式映射。`STRM_URL_PREFIX` 是映射到 `CLOUD_PREFIX` 的完整地址前缀，以 `/` 结尾；例如云端 `/115` 对应 `https://files.example/d/115/`。以实际 MoviePilot STRM 内容为准，默认留空。文件必须位于已挂载的专用媒体目录内。仅校验完整路径，不按文件名猜测，不访问 STRM 中的 URL，不回显签名；pickcode 等查询参数式映射尚未适配。路径匹配不等于媒体已验证播放。
 - 「空间清理预检」新增同 inode 路径定位，扫描上限 50,000 条目或约 4 秒；不跟随符号链接、不进入 Immich 命名目录、不跨文件系统。只返回授权媒体根目录内的路径；扫描不完整、链接总数不符或文件变化时不会报告全部定位。该功能不能证明文件可安全删除。
 - 新接口：GET `/api/diagnostics/cloud?path=...`、`/api/diagnostics/strm?strm=...&cloud=...`、`/api/diagnostics/links?path=...`，均需管理员认证。媒体挂载继续只读，上传默认关闭，仍无删除 API。
+
+## 外网客户端直连验收（第三轮）
+
+先部署网关、设置有效的 HTTPS 入口和受限 OpenList token，确认 `/api/diagnostics/cloud` 可正常访问云端目录。不要将 NAS 上运行的探测视为外网验收。
+
+群晖上可使用 `docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}' openlist` 查看现有 OpenList 网络。若网关与 OpenList 在同一用户自建 bridge 网络，可使用 `http://openlist:5244`；若仅有默认 bridge，则可配置群晖实际局域网 IP 的 5244 端口（需从网关容器验证可达）。不要为此重启 Docker 或更改 MoviePilot 网络。公网 HTTPS 地址与内部 API 地址分别设置。
+
+从外部网络的 Python 客户端安装 `httpx` 后，在仓库根目录运行以下示例（域名、文件路径和云端 DNS 后缀均为占位，必须替换为已经核实的实际值）：
+
+```sh
+python tools/probe_route.py --gateway https://gateway.example.org \
+  --path '电影/test.mkv' --intermediate https://files.example.org \
+  --cloud-host cloud.example.org
+```
+
+工具交互式输入网关密码，不接受命令行密码，禁用环境代理，手动核对 HTTPS 跳转，并且只向初始请求发送认证。需使用至少 8192 字节的云端测试文件；验证两个独立 4096 字节范围。输出不含完整直链、签名或密码。
+
+- `range_verified=true`：本次两段数据通过 HTTP 206 和字节长度校验。
+- `cloud_endpoint_candidate=true`：两次最终端点均为指定的可信云端后缀且不是网关或中间服务地址；不是 NAS 上行流量实测证据。
+- `cloud_endpoint_candidate=false`：可能由 NAS/OpenList 中转，或终端不是已指定的云端地址；不能据此认定卸载成功。
+- 真实验收需另外进行长视频播放、拖动进度条、对照播放前后的 NAS 网卡上行流量，并检查客户端兼容性。只靠两个小 Range 样本无法证明整部视频播放、首次上传限速或长期上行节省。
+
