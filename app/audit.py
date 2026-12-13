@@ -90,16 +90,16 @@ def inspect_strm(root, strm, cloud, prefix):
 
 def cloud_diagnostic(gateway, path):
     from .gateway import cloudpath, remote_sha1
+    from .route_info import inspect_route
     cp = cloudpath(gateway.prefix, path)
     if not path.strip('/'):
         result = gateway.ol.listing(cp, 1)
-        if not isinstance(result, dict) or not isinstance(result.get('content'), list):
+        if not isinstance(result, dict) or (not isinstance(result.get('content'), list) and not (result.get('content') is None and result.get('total') == 0)):
             raise ValueError('云端目录响应格式异常')
         return {'state': 'listing_ok', 'total': result.get('total'), 'route': None,
                 'detail': '目录 API 可用；未验证直链或公网带宽'}
     data = gateway.ol.get(cp)
     if data.get('is_dir'):
         return {'state': 'directory_ok', 'route': None, 'detail': '目录元数据可用'}
-    _, mode = gateway.ol.link(cp, metadata=data)
-    return {'state': 'link_candidate', 'size': data.get('size'), 'sha1_available': remote_sha1(data) is not None,
-            'route': mode, 'detail': '链接已解析；未进行公网下载或 Range 验证'}
+    return {**inspect_route(gateway.ol, cp, data), 'size': data.get('size'),
+            'sha1_available': remote_sha1(data) is not None}
