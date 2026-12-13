@@ -7,15 +7,14 @@ from urllib.parse import urlsplit
 import re
 
 DEFAULTS = {
-    'CLOUD_BACKEND': 'openlist',
-    'OPENLIST_URL': '', 'OPENLIST_TOKEN': '', 'OPENLIST_PUBLIC_URL': '',
+    'CLOUD_BACKEND': '115',
     'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
     'STRM_URL_PREFIX': '', 'STRM_SCAN_DIR': 'STRM', 'UPLOAD_RATE_KBPS': '1000', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
     'QB_PATH_PREFIX': '', 'QB_MOUNT_PREFIX': '',
     'EMBY_API_URL': '', 'EMBY_API_KEY': '', 'EMBY_STRM_PATH_PREFIX': '',
     'PAN115_ACCESS_TOKEN': '', 'PAN115_REFRESH_TOKEN': '', 'PAN115_ROOT_CID': '', 'MP_STRM_ENDPOINT': '',
 }
-SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD', 'PAN115_ACCESS_TOKEN', 'PAN115_REFRESH_TOKEN', 'EMBY_API_KEY'}
+SECRET = {'QB_PASSWORD', 'PAN115_ACCESS_TOKEN', 'PAN115_REFRESH_TOKEN', 'EMBY_API_KEY'}
 
 
 def validate(values):
@@ -25,7 +24,7 @@ def validate(values):
     for v in values.values():
         if not isinstance(v, str) or len(v) > 16384 or any(ord(c) < 32 for c in v):
             raise ValueError('配置字段格式错误')
-    for key in ('OPENLIST_URL', 'OPENLIST_PUBLIC_URL', 'EMBY_URL', 'STRM_URL_PREFIX', 'QB_URL', 'MP_STRM_ENDPOINT', 'EMBY_API_URL'):
+    for key in ('EMBY_URL', 'STRM_URL_PREFIX', 'QB_URL', 'MP_STRM_ENDPOINT', 'EMBY_API_URL'):
         v = values[key]
         if not v:
             continue
@@ -35,16 +34,14 @@ def validate(values):
                     or u.fragment or u.query or any(c.isspace() or c == '\\' for c in v)):
                 raise ValueError()
             _ = u.port
-            if key == 'OPENLIST_PUBLIC_URL' and u.scheme != 'https':
-                raise ValueError()
             if key == 'STRM_URL_PREFIX' and not u.path.endswith('/'):
                 raise ValueError()
         except ValueError:
             raise ValueError(key + ' 地址格式不正确') from None
-    if values['CLOUD_BACKEND'] not in ('openlist','115'):
+    if values['CLOUD_BACKEND'] != '115':
         raise ValueError('未知115连接方式')
-    if values['CLOUD_BACKEND']=='115' and (not (values['PAN115_ACCESS_TOKEN'] or values['PAN115_REFRESH_TOKEN']) or not values['PAN115_ROOT_CID']):
-        raise ValueError('直连115需要独立授权和根目录CID（根目录为0）')
+    if (values['PAN115_ACCESS_TOKEN'] or values['PAN115_REFRESH_TOKEN']) and not values['PAN115_ROOT_CID']:
+        raise ValueError('115授权需要根目录CID（根目录为0）')
     if not parts(values['CLOUD_PREFIX']):
         raise ValueError('请填写云端挂载路径')
     for host in values['CLOUD_HOSTS'].split(','):
@@ -76,9 +73,9 @@ def load(path):
     if path.exists():
         stored = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(stored,dict): raise ValueError('配置文件格式异常')
-        return validate({**defaults, **stored})
+        return validate({**defaults, **{k:v for k,v in stored.items() if k in DEFAULTS}, 'CLOUD_BACKEND':'115'})
     # Existing deployments may have legacy settings; retain until explicitly saved.
-    return defaults
+    return {**defaults,'CLOUD_BACKEND':'115'}
 
 
 def public(values):
@@ -93,7 +90,7 @@ def merge(old, patch):
     for key in SECRET:
         if key in patch and patch[key] == '':
             result[key] = old[key]
-    for url, secret in (('OPENLIST_URL', 'OPENLIST_TOKEN'), ('QB_URL', 'QB_PASSWORD'), ('EMBY_API_URL', 'EMBY_API_KEY')):
+    for url, secret in (('QB_URL', 'QB_PASSWORD'), ('EMBY_API_URL', 'EMBY_API_KEY')):
         if result[url].rstrip('/') != old[url].rstrip('/') and old[secret] and not patch.get(secret):
             raise ValueError('更改服务地址时，请重新填写该服务的凭证')
     return validate(result)

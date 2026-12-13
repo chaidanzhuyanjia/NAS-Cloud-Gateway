@@ -1,5 +1,9 @@
 # PROJECT_STATUS
 
+## 最新：115授权所有权移交
+
+- 基线 522d50c6bc5667b5243c154d7b7769fbe4371363；权威分支 dev/deployment-diagnostics，main不改。用户自行部署，原OpenList授权一次性迁移后停用并删除旧实例；运行时只允许115直连。保留队列、登录、原路径及清理保护。一次性导入器只读旧SQLite配置、落盘授权并进行账户/目录检查，不回显令牌；不允许旧实例与新工具同时刷新。旧OpenList设置与UI/运行分支及独立Compose叠加服务退役；历史兼容测试/工具可能仍有旧引用，需后续回归。当前修改未执行开发机测试、真实授权、Docker构建或生产部署；先执行README指令并验证，不自动删除源影视或旧服务数据。
+
 ## 当前有效状态（优先于历史记录）
 
 - 2026-12-13 实际开发环境：修枪小罗，独立现有源码验收目录 E:\ChatGPT_Workspace\NAS-Cloud-Gateway-acceptance，Python 3.12.2，现行 requirements + oss2 2.19.1，代理7897。源码b66bd29659a4b17630568131132cf6ca04ad42f4；直接执行unittest，直连8/8、115原生5/5、迁移计划6/6、发布兼容4/4、旧限速1/1，共24/24，compileall无报错，退出0。真实SDK签名/分片/回调使用模拟HTTP，实际FastAPI设置/预览/队列联动通过，确认无OpenList API调用；持久化同一Upload ID续传通过。未执行完整Linux/DSM主机代理测试、真实115授权或OSS传输、群晖Docker构建/部署及生产删除；NAS SSH连接认证被拒绝。下一步通过现有DSM部署路径更新gateway，仅在用户已取得独立授权并通过只读验证后切换直连；保留原OpenList实例及数据库，待真实清理确认后才释放本地空间。

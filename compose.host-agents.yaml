@@ -2,7 +2,6 @@
 services:
   gateway:
     environment:
-      EGRESS_AGENT_SOCKET: /run/nas-cloud-gateway-agent/egress.sock
       CLEANUP_AGENT_SOCKET: /run/nas-cloud-gateway-agent/cleanup.sock
     group_add:
       - "${HOST_AGENT_GID:-10001}"

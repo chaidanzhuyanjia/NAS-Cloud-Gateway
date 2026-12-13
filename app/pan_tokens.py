@@ -1,4 +1,4 @@
-"""Rotate a dedicated 115 authorization, without sharing OpenList's refresh token."""
+"""Rotate the exclusively owned 115 authorization; persist uncertain refreshes."""
 import hashlib
 import json
 import threading

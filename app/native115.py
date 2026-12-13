@@ -138,31 +138,8 @@ def client_from(g):
 
 
 def run_rapid(g, relative, p, fp, digest):
-    from .gateway import parts, cloudpath, remote_sha1
-    from .cloud_ops import directory_entries
-    if getattr(g.ol,'direct',False) is True:
-        return g.ol.rapid_only(cloudpath(g.prefix,relative),p,fp,digest)
-    seg=parts(relative); native=client_from(g)
-    cid=native.parent(seg[:-1]); name=seg[-1]
-    cp=cloudpath(g.prefix,relative); parent=cp.rsplit('/',1)[0]
-    # Check both views before writing. The configured CID must refer to the same account/root.
-    ol=directory_entries(g.ol,parent); entries=native.entries(cid)
-    if set(ol)!=set(entries) or any(x['is_dir']!=(str(entries[k].get('fc'))=='0') for k,x in ol.items()):
-        raise ValueError('OpenList与115原生目标目录不一致，请检查CID及授权')
-    if name in entries:
-        if not native_matches(entries[name],fp[2],digest): raise ValueError('115同名文件内容不同，不覆盖')
-        outcome='已有目标复核（未上传）'
-    else:
-        try: status=native.rapid(cid,name,p,fp,digest)
-        except (httpx.HTTPError,ValueError,OSError): status='uncertain'
-        if status=='rapid_miss': raise ValueError('115秒传未命中，未发送文件内容；可另行选择普通上传')
-        outcome='115原生秒传命中（未发送文件内容）' if status=='rapid_hit' else '115秒传响应异常，查询确认（未重传）'
-    if not native_matches(native.entries(cid).get(name),fp[2],digest): raise ValueError('115原生文件元数据未确认，请稍后重新核验')
-    remote=g.ol.get(cp)
-    if remote.get('is_dir') or remote.get('size')!=fp[2] or remote_sha1(remote)!=digest:
-        raise ValueError('OpenList目标复核未通过')
-    return outcome
-
+    from .gateway import cloudpath
+    return g.ol.rapid_only(cloudpath(g.prefix,relative),p,fp,digest)
 
 def moviepilot_pickcode(raw, endpoint):
     """Exact configured redirect endpoint only; never request an STRM URL."""

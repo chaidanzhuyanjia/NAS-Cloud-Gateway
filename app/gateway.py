@@ -4,7 +4,6 @@ from pathlib import Path, PurePosixPath
 from copy import copy
 from . import settings as service_settings
 from .job_store import JobStore, MAX_BATCH
-from .cloud_ops import prepare_upload
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
@@ -62,44 +61,6 @@ def remote_sha1(d):
                 if k.lower().replace('-','')=='sha1' and isinstance(v,str) and re.fullmatch('[0-9a-fA-F]{40}',v): return v.lower()
     return None
 
-class OpenList:
-    def __init__(self,base,token,public='',hosts=()):
-        self.base=base.rstrip('/'); self.token=token; self.public=public.rstrip('/'); self.hosts=tuple(hosts)
-    def api(self,endpoint,body):
-        if not self.base or not self.token: raise ValueError('尚未配置 OpenList')
-        with httpx.Client(timeout=30,follow_redirects=False,trust_env=False) as c:
-            r=c.post(self.base+'/api/fs/'+endpoint,json=body,headers={'Authorization':self.token})
-            r.raise_for_status(); j=r.json()
-        if j.get('code')!=200: raise ValueError('OpenList 接口未成功: '+str(j.get('code')))
-        return j.get('data')
-    def get(self,path): return self.api('get',{'path':path,'refresh':True})
-    def listing(self,path,page=1): return self.api('list',{'path':path,'page':page,'per_page':100,'refresh':True})
-    def link(self,path,metadata=None):
-        d=self.get(path) if metadata is None else metadata
-        if d.get('is_dir'): raise ValueError('目录不能下载')
-        u=urlsplit(d.get('raw_url') or ''); base=urlsplit(self.base); public=urlsplit(self.public)
-        if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.fragment: raise ValueError('无可用下载链接')
-        if u.netloc==base.netloc and u.scheme==base.scheme:
-            if public.scheme!='https' or not public.netloc or not u.path.startswith(('/d/','/p/')): raise ValueError('需要配置 OpenList 公网 HTTPS 地址')
-            return urlunsplit((public.scheme,public.netloc,public.path.rstrip('/')+u.path,u.query,'')), 'openlist_redirect_or_proxy'
-        if u.scheme=='https' and any(u.hostname==h or u.hostname.endswith('.'+h) for h in self.hosts):
-            if d.get('header') not in (None,'',{},[]): raise ValueError('云端需要额外请求头，不能透明302')
-            return u.geturl(),'cloud_candidate'
-        raise ValueError('下载链接主机未授权')
-    def put(self,path,p,digest,progress,rate=125000):
-        size=p.stat().st_size
-        def chunks():
-            n=0; t=time.monotonic()
-            with p.open('rb') as f:
-                for b in iter(lambda:f.read(64*1024),b''):
-                    n+=len(b); delay=n/rate-(time.monotonic()-t)
-                    if delay>0: time.sleep(delay)
-                    yield b; progress(n)
-        headers={'Authorization':self.token,'File-Path':quote(path,safe=''),'As-Task':'false','Content-Length':str(size),'Content-Type':'application/octet-stream','X-File-Sha1':digest}
-        with httpx.Client(timeout=httpx.Timeout(300,connect=15),follow_redirects=False,trust_env=False) as c:
-            r=c.put(self.base+'/api/fs/put',headers=headers,content=chunks()); r.raise_for_status(); j=r.json()
-        if j.get('code')!=200: raise ValueError('OpenList 上传未成功')
-
 class Job(BaseModel):
     local: str = Field(max_length=2048)
     cloud: str = Field(max_length=2048)
@@ -149,27 +110,11 @@ class Gateway:
                 outcome=run_rapid(self,j.cloud,p,fp,h)
             if j.mode=='upload':
                 self.require_upload()
-                if getattr(self.ol,'direct',False) is True:
-                    self.store.update(i,'uploading',0,size)
-                    try:
-                        rate=min(int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125,120*1024)
-                        outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
-                    except (httpx.HTTPError,ValueError,OSError):
-                        outcome='直连上传未确认，重新查询目标（不自动重传）'
-                else:
-                    cp,exists=prepare_upload(self.ol,self.prefix,j.cloud,parts,allow_existing=True)
-                    if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
-                    if exists:
-                        outcome='已有目标复核（未上传）'
-                    else:
-                        self.require_upload()
-                        self.store.update(i,'uploading',0,size)
-                        try:
-                            rate=min(int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125,120*1024)
-                            self.ol.put(cp,p,h,lambda n:progress('uploading',n),rate=rate)
-                            outcome='OpenList 上传返回成功（是否秒传未知）'
-                        except (httpx.HTTPError,ValueError,OSError):
-                            outcome='上传响应异常，重新查询目标（未自动重传）'
+                self.store.update(i,'uploading',0,size)
+                try:
+                    outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=int(self.settings['UPLOAD_RATE_KBPS'])*125)
+                except (httpx.HTTPError,ValueError,OSError):
+                    outcome='直连上传未确认，重新查询目标（不自动重传）'
             self.store.update(i,'verifying',0,size)
             d=self.ol.confirm(cp,size,h) if getattr(self.ol,'direct',False) is True and j.mode!='verify' else self.ol.get(cp)
             if d.get('is_dir') or d.get('size')!=size: raise ValueError('云端大小不符或不是文件')
@@ -223,14 +168,9 @@ def qb_guard(p, config=None):
             return '当前任务列表未发现同 inode；仍需 STRM、打开句柄及完整路径验证'
     except Exception: return 'qBittorrent 检查失败；禁止清理'
 
-def make_openlist(values):
-    return OpenList(values['OPENLIST_URL'], values['OPENLIST_TOKEN'], values['OPENLIST_PUBLIC_URL'], [h.strip().lower() for h in values['CLOUD_HOSTS'].split(',') if h.strip()])
-
 def make_cloud(values,tokens=None):
-    if values.get('CLOUD_BACKEND')=='115':
-        from .direct115 import NativeCloud
-        return NativeCloud(values,tokens=tokens)
-    return make_openlist(values)
+    from .direct115 import NativeCloud
+    return NativeCloud(values,tokens=tokens)
 
 def cloud_identity(g):
     try:return g.ol.base if g.ol.token else ''
@@ -238,13 +178,8 @@ def cloud_identity(g):
 
 def configure_cloud(g,values):
     g.settings=values;g.ol=make_cloud(values,g.pan_tokens);g.prefix=values['CLOUD_PREFIX']
-    if values.get('CLOUD_BACKEND')=='115':
-        g.allow_upload=flag('UPLOAD_ENABLED')
-        g.egress_check=lambda:g.ol.ready()
-    else:
-        from .native_upload_limit import upload_policy_ready
-        g.allow_upload=flag('UPLOAD_ENABLED') and flag('OPENLIST_UPLOAD_VERIFIED')
-        g.egress_check=lambda:upload_policy_ready(g.ol,g.prefix)
+    g.allow_upload=flag('UPLOAD_ENABLED')
+    g.egress_check=lambda:g.ol.ready()
     return g
 
 @asynccontextmanager
@@ -255,7 +190,7 @@ async def lifespan(app):
     app.state.settings_path = Path(db).with_name('service-settings.json')
     app.state.config_lock = threading.Lock()
     values = service_settings.load(app.state.settings_path)
-    app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('OPENLIST_UPLOAD_VERIFIED'))
+    app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_cloud(values),JobStore(db),False)
     configure_cloud(app.state.g,values)
     yield
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
@@ -288,7 +223,7 @@ def migration_script(): return FileResponse(Path(__file__).with_name('migration-
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':flag('OPENLIST_UPLOAD_VERIFIED'),'cloud_configured':bool(g.ol.token),'cloud_backend':g.settings.get('CLOUD_BACKEND','openlist')}
+    g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'egress_verified':False,'cloud_configured':bool(g.ol.token),'cloud_backend':'115'}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g
@@ -414,8 +349,6 @@ async def put_settings(req:Request):
             values=service_settings.merge(g.settings,patch)
             if values['STRM_SCAN_DIR']!=g.settings['STRM_SCAN_DIR'] and not safe_local(g.root,values['STRM_SCAN_DIR']).is_dir():
                 raise ValueError('所选 STRM 目录不存在或未挂载')
-            if g.allow_upload and values.get('CLOUD_BACKEND')=='openlist' and g.settings.get('CLOUD_BACKEND')=='openlist' and any(values[k]!=g.settings[k] for k in ('OPENLIST_URL','OPENLIST_TOKEN','CLOUD_PREFIX')):
-                raise HTTPException(409,'上传已启用，更改云端连接前需重新核实出口限速')
             new=copy(g)
             configure_cloud(new,values)
             if values.get('CLOUD_BACKEND')=='115':
