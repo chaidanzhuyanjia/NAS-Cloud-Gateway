@@ -1,6 +1,8 @@
 """Personal NAS gateway: read-only local mounts, authenticated cloud links and migration jobs."""
 import os, re, time, json, sqlite3, hashlib, secrets, stat, threading, posixpath, logging
 from pathlib import Path, PurePosixPath
+from copy import copy
+from . import settings as service_settings
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
@@ -183,12 +185,13 @@ class Gateway:
         return out
 
 # qBittorrent guard: read-only, checks all torrents, not only actively seeding.
-def qb_guard(p):
-    base=env('QB_URL').rstrip('/'); hostprefix=env('QB_PATH_PREFIX'); mountprefix=env('QB_MOUNT_PREFIX')
-    if not all((base,hostprefix,mountprefix,env('QB_USERNAME'),env('QB_PASSWORD'))): return 'qBittorrent 未配置；禁止清理'
+def qb_guard(p, config=None):
+    get = config.get if config is not None else env
+    base=get('QB_URL').rstrip('/'); hostprefix=get('QB_PATH_PREFIX'); mountprefix=get('QB_MOUNT_PREFIX')
+    if not all((base,hostprefix,mountprefix,get('QB_USERNAME'),get('QB_PASSWORD'))): return 'qBittorrent 未配置；禁止清理'
     try:
         with httpx.Client(timeout=30,follow_redirects=False,trust_env=False) as c:
-            r=c.post(base+'/api/v2/auth/login',data={'username':env('QB_USERNAME'),'password':env('QB_PASSWORD')},headers={'Referer':base+'/'}); r.raise_for_status()
+            r=c.post(base+'/api/v2/auth/login',data={'username':get('QB_USERNAME'),'password':get('QB_PASSWORD')},headers={'Referer':base+'/'}); r.raise_for_status()
             if r.text.strip()!='Ok.': raise ValueError()
             r=c.get(base+'/api/v2/torrents/info'); r.raise_for_status(); ts=r.json()
             if not isinstance(ts,list): raise ValueError()
@@ -208,10 +211,18 @@ def qb_guard(p):
             return '当前任务列表未发现同 inode；仍需 STRM、打开句柄及完整路径验证'
     except Exception: return 'qBittorrent 检查失败；禁止清理'
 
+def make_openlist(values):
+    return OpenList(values['OPENLIST_URL'], values['OPENLIST_TOKEN'], values['OPENLIST_PUBLIC_URL'], [h.strip().lower() for h in values['CLOUD_HOSTS'].split(',') if h.strip()])
+
 @asynccontextmanager
 async def lifespan(app):
     if not env('GATEWAY_PASSWORD'): raise RuntimeError('请设置网关登录密码')
-    app.state.g=Gateway(env('MEDIA_ROOT','/media'),env('CLOUD_PREFIX','/115'),OpenList(env('OPENLIST_URL'),env('OPENLIST_TOKEN'),env('OPENLIST_PUBLIC_URL'),[h.strip().lower() for h in env('CLOUD_HOSTS').split(',') if h.strip()]),JobStore(env('DB_PATH','/data/jobs.sqlite')),flag('UPLOAD_ENABLED') and flag('EGRESS_LIMIT_VERIFIED'))
+    db = env('DB_PATH','/data/jobs.sqlite')
+    app.state.settings_path = Path(db).with_name('service-settings.json')
+    app.state.config_lock = threading.Lock()
+    values = service_settings.load(app.state.settings_path)
+    app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_openlist(values),JobStore(db),flag('UPLOAD_ENABLED') and flag('EGRESS_LIMIT_VERIFIED'))
+    app.state.g.settings = values
     app.state.metrics={'local_requests':0,'cloud_candidate':0,'openlist_redirect_or_proxy':0}
     yield
     app.state.g.pool.shutdown(wait=False,cancel_futures=True)
@@ -241,7 +252,7 @@ def script(): return FileResponse(Path(__file__).with_name('ui.js'),media_type='
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
-    g=req.app.state.g; return {'upload_enabled':g.allow_upload,'cleanup_enabled':False,'cloud_configured':bool(g.ol.token and g.ol.base),'metrics':req.app.state.metrics,'emby_url':env('EMBY_URL'),'openlist_url':g.ol.public}
+    g=req.app.state.g; return {'upload_enabled':g.allow_upload,'cleanup_enabled':False,'cloud_configured':bool(g.ol.token and g.ol.base),'metrics':req.app.state.metrics,'emby_url':g.settings['EMBY_URL'],'openlist_url':g.ol.public}
 @app.get('/api/list',dependencies=[Depends(auth)])
 def listing(req:Request,source:str,path:str='',page:int=1):
     g=req.app.state.g
@@ -257,13 +268,15 @@ def download(req:Request,source:str,path:str):
     if source!='cloud': raise ValueError('未知数据源')
     url,mode=g.ol.link(cloudpath(g.prefix,path)); req.app.state.metrics[mode]+=1; return RedirectResponse(url,302)
 @app.post('/api/jobs',dependencies=[Depends(auth),Depends(mutation)],status_code=202)
-def create(req:Request,b:Batch): return {'ids':req.app.state.g.submit(b.jobs)}
+def create(req:Request,b:Batch):
+    with req.app.state.config_lock:
+        return {'ids':req.app.state.g.submit(b.jobs)}
 @app.get('/api/jobs',dependencies=[Depends(auth)])
 def jobs(req:Request): return req.app.state.g.store.rows()
 @app.get('/api/cleanup-preview',dependencies=[Depends(auth)])
 def preview(req:Request,path:str):
-    p=safe_local(req.app.state.g.root,path); fp=fingerprint(p); st=p.stat()
-    return {'size':st.st_size,'allocated_bytes':st.st_blocks*512,'inode':fp[1],'hardlinks':fp[-1],'qb':qb_guard(p),'can_delete':False,'reason':'本版本不执行删除；需完成 STRM 对应关系、全部硬链接及真实群晖验收'}
+    g=req.app.state.g; p=safe_local(g.root,path); fp=fingerprint(p); st=p.stat()
+    return {'size':st.st_size,'allocated_bytes':st.st_blocks*512,'inode':fp[1],'hardlinks':fp[-1],'qb':qb_guard(p,g.settings),'can_delete':False,'reason':'本版本不执行删除；需完成 STRM 对应关系、全部硬链接及真实群晖验收'}
 
 
 @app.get('/api/diagnostics/cloud',dependencies=[Depends(auth)])
@@ -281,4 +294,37 @@ def diagnose_links(req:Request,path:str):
 def diagnose_strm(req:Request,strm:str,cloud:str):
     from .audit import inspect_strm
     if not parts(cloud): raise ValueError('云端路径不能为空')
-    return inspect_strm(req.app.state.g.root,strm,cloud,env('STRM_URL_PREFIX'))
+    g=req.app.state.g
+    return inspect_strm(g.root,strm,cloud,g.settings['STRM_URL_PREFIX'])
+
+
+@app.get('/api/settings',dependencies=[Depends(auth)])
+def get_settings(req:Request):
+    g=req.app.state.g
+    return {'values':service_settings.public(g.settings),'upload_enabled':g.allow_upload,
+            'media_root':str(g.root),'active_jobs':g.store.active_count()}
+
+@app.put('/api/settings',dependencies=[Depends(auth),Depends(mutation)])
+async def put_settings(req:Request):
+    from starlette.concurrency import run_in_threadpool
+    try:
+        patch=await req.json()
+    except Exception:
+        raise HTTPException(400,'配置请求格式错误') from None
+    def apply():
+        with req.app.state.config_lock:
+            g=req.app.state.g
+            if g.store.active_count():
+                raise HTTPException(409,'有迁移或核验任务正在运行，请在任务结束后保存配置')
+            values=service_settings.merge(g.settings,patch)
+            if g.allow_upload and any(values[k]!=g.settings[k] for k in ('OPENLIST_URL','OPENLIST_TOKEN','CLOUD_PREFIX')):
+                raise HTTPException(409,'上传已启用，更改云端连接前需重新核实出口限速')
+            new=copy(g)
+            new.settings=values
+            new.ol=make_openlist(values)
+            new.prefix=values['CLOUD_PREFIX']
+            service_settings.save(req.app.state.settings_path,values)
+            req.app.state.g=new
+            return {'values':service_settings.public(values),'upload_enabled':new.allow_upload,
+                    'media_root':str(new.root),'active_jobs':0}
+    return await run_in_threadpool(apply)

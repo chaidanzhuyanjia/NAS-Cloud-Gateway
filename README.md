@@ -72,3 +72,7 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 ## 网关登录密码
 
 `GATEWAY_PASSWORD` 由使用者自行设置，不要求固定长度或字符类型，仅禁止空密码。公网访问建议选择独立且不易猜测的密码并使用 HTTPS；这是建议，不是强制复杂度规则。GitHub 下载令牌、OpenList API Token 与网关登录密码用途不同。不要公开令牌或配置文件。
+
+## 可视化网关配置
+
+管理后台新增「网关设置」。已有 .env 的服务参数作为初始值，保存后写入 data/service-settings.json（权限 0600）并即时生效，重启后保留。OpenList 地址、Token、公网 HTTPS 地址、115 挂载路径、可信云端域名、Emby 入口、STRM 前缀、qBittorrent 地址、凭证及目录映射均可修改。密钥不回显，空密钥输入保留原值；修改服务地址需重新填写对应已有凭证，避免误发送。测试按钮检查已保存的 115 目录连接，不等于公网直连验收。存在运行中任务时不更换云端配置。端口、宿主机挂载、登录密码与上传限速仍由部署层配置，删除仍不可用。不要将 data 或 .env 上传 GitHub。

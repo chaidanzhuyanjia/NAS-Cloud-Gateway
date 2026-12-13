@@ -1,0 +1,94 @@
+"""Persistent administrator-editable service settings; no deployment or deletion controls."""
+import json
+import os
+import tempfile
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
+import re
+
+DEFAULTS = {
+    'OPENLIST_URL': '', 'OPENLIST_TOKEN': '', 'OPENLIST_PUBLIC_URL': '',
+    'CLOUD_PREFIX': '/115', 'CLOUD_HOSTS': '', 'EMBY_URL': '',
+    'STRM_URL_PREFIX': '', 'QB_URL': '', 'QB_USERNAME': '', 'QB_PASSWORD': '',
+    'QB_PATH_PREFIX': '', 'QB_MOUNT_PREFIX': '',
+}
+SECRET = {'OPENLIST_TOKEN', 'QB_PASSWORD'}
+
+
+def validate(values):
+    from .gateway import parts
+    if not isinstance(values, dict) or set(values) != set(DEFAULTS):
+        raise ValueError('配置字段不完整')
+    for v in values.values():
+        if not isinstance(v, str) or len(v) > 16384 or any(ord(c) < 32 for c in v):
+            raise ValueError('配置字段格式错误')
+    for key in ('OPENLIST_URL', 'OPENLIST_PUBLIC_URL', 'EMBY_URL', 'STRM_URL_PREFIX', 'QB_URL'):
+        v = values[key]
+        if not v:
+            continue
+        try:
+            u = urlsplit(v)
+            if (u.scheme not in ('http', 'https') or not u.hostname or u.username or u.password
+                    or u.fragment or u.query or any(c.isspace() or c == '\\' for c in v)):
+                raise ValueError()
+            _ = u.port
+            if key == 'OPENLIST_PUBLIC_URL' and u.scheme != 'https':
+                raise ValueError()
+            if key == 'STRM_URL_PREFIX' and not u.path.endswith('/'):
+                raise ValueError()
+        except ValueError:
+            raise ValueError(key + ' 地址格式不正确') from None
+    if not parts(values['CLOUD_PREFIX']):
+        raise ValueError('请填写云端挂载路径')
+    for host in values['CLOUD_HOSTS'].split(','):
+        if host.strip() and not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', host.strip().lower()):
+            raise ValueError('云端主机后缀格式错误')
+    for key in ('QB_PATH_PREFIX', 'QB_MOUNT_PREFIX'):
+        v = values[key]
+        if v and (not PurePosixPath(v).is_absolute() or not parts(v)):
+            raise ValueError(key + ' 需填写绝对目录')
+    mount = values['QB_MOUNT_PREFIX']
+    if mount and not PurePosixPath(mount).is_relative_to('/media'):
+        raise ValueError('QB 网关目录必须位于 /media 内')
+    return dict(values)
+
+
+def load(path):
+    defaults = {k: os.environ.get(k, v) for k, v in DEFAULTS.items()}
+    path = Path(path)
+    if path.exists():
+        return validate(json.loads(path.read_text(encoding='utf-8')))
+    # Existing deployments may have legacy settings; retain until explicitly saved.
+    return defaults
+
+
+def public(values):
+    return {**{k: v for k, v in values.items() if k not in SECRET},
+            **{k + '_SET': bool(values[k]) for k in SECRET}}
+
+
+def merge(old, patch):
+    if not isinstance(patch, dict) or set(patch) - set(DEFAULTS):
+        raise ValueError('不支持的配置字段')
+    result = {**old, **patch}
+    for key in SECRET:
+        if key in patch and patch[key] == '':
+            result[key] = old[key]
+    for url, secret in (('OPENLIST_URL', 'OPENLIST_TOKEN'), ('QB_URL', 'QB_PASSWORD')):
+        if result[url].rstrip('/') != old[url].rstrip('/') and old[secret] and not patch.get(secret):
+            raise ValueError('更改服务地址时，请重新填写该服务的凭证')
+    return validate(result)
+
+
+def save(path, values):
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix='.settings-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(values, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
