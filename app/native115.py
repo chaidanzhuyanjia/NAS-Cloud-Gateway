@@ -26,7 +26,9 @@ class Native115:
                     check=c.get(API+'/open/user/info',headers=headers)
                     if check.status_code==401:return None,True
                     check.raise_for_status(); identity=check.json()
-                    if identity.get('state') is not True or str((identity.get('data') or {}).get('user_id',''))!=self.bound_uid:
+                    code=str(identity.get('code','')) if isinstance(identity,dict) else ''
+                    if isinstance(identity,dict) and identity.get('state') is False and (code=='99' or code.startswith('401')):return None,True
+                    if not isinstance(identity,dict) or identity.get('state') is not True or str((identity.get('data') or {}).get('user_id',''))!=self.bound_uid:
                         raise ValueError('115令牌账户身份变化，已停止操作')
                     self.checked_token=t
                 r = c.request(method, API+path, headers=headers, **kwargs)
@@ -47,6 +49,7 @@ class Native115:
     def list_page(self,cid,offset):
         d=self.request('GET','/open/ufile/files',params={'cid':cid,'offset':offset,'limit':100,'cur':1,'show_dir':1,'o':'file_name','asc':1})
         total,rows=d.get('count'),d.get('data')
+        if total==0 and rows is None:rows=[]
         if type(total) is not int or total<0 or str(d.get('cid'))!=cid or not isinstance(rows,list) or len(rows)!=min(100,max(0,total-offset)):
             raise ValueError('115目录分页响应不完整')
         names=set();ids=set()
@@ -63,6 +66,7 @@ class Native115:
         for _ in range(10000):
             d = self.request('GET', '/open/ufile/files', params={'cid':cid,'offset':len(rows),'limit':100,'cur':1,'show_dir':1,'o':'file_name','asc':1})
             total, data = d.get('count'), d.get('data')
+            if total==0 and data is None:data=[]
             if type(total) is not int or total < 0 or str(d.get('cid')) != cid or not isinstance(data, list):
                 raise ValueError('115目录响应不完整')
             if expected is None: expected = total

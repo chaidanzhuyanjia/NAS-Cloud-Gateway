@@ -74,3 +74,73 @@ class Direct115Tests(unittest.TestCase):
             with patch.dict(sys.modules,{'oss2':SimpleNamespace(models=SimpleNamespace(PartInfo=Mock()))}),patch('app.direct115.time.sleep'):
                 u.upload(p,fp,lambda n:None)
             b.complete_multipart_upload.assert_called_once()
+
+    def test_resume_same_upload_id_after_part_failure(self):
+        import sys
+        from types import SimpleNamespace
+        from app.direct115 import OSSUpload,UploadJournal
+        import oss2
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);p=root/'a';p.write_bytes(b'a'*(2*1024*1024));fp=fingerprint(p)
+            info={'bucket':'bucket','object':'object','callback':{'callback':'{}','callback_var':'{}'}}
+            journal=UploadJournal(root/'journal','115-native://123/0','/115/a',fp,hashlib.sha1(p.read_bytes()).hexdigest())
+            journal.write(phase='new',pick_code='a'*17,bucket='bucket',object='object',part_size=1024*1024)
+            b=Mock();b.init_multipart_upload.return_value.upload_id='same-id';calls=[]
+            def send(key,ident,num,reader):
+                self.assertEqual(ident,'same-id');calls.append(num)
+                while reader.read(64*1024):pass
+                if num==2 and calls.count(2)==1:raise OSError('simulated lost connection')
+                return SimpleNamespace(etag='etag'+str(num),crc=0)
+            b.upload_part.side_effect=send
+            def uploader():
+                u=OSSUpload(Mock(),info,112*1024);u.operation=lambda fn,seconds=30:fn(b);return u
+            with patch('app.direct115.time.sleep'):
+                with self.assertRaises(OSError):uploader().upload(p,fp,lambda _:None,journal=journal)
+                self.assertEqual(journal.data['phase'],'parts');self.assertEqual(len(journal.data['parts']),1)
+                b.list_parts.return_value=SimpleNamespace(parts=[SimpleNamespace(part_number=1,etag='etag1',size=1024*1024)],is_truncated=False)
+                j=UploadJournal(root/'journal','115-native://123/0','/115/a',fp,hashlib.sha1(p.read_bytes()).hexdigest())
+                uploader().upload(p,fp,lambda _:None,journal=j)
+                self.assertEqual(j.data['phase'],'awaiting_verification')
+                self.assertEqual(calls,[1,2,2]);b.init_multipart_upload.assert_called_once();b.complete_multipart_upload.assert_called_once()
+            with self.assertRaises(ValueError):UploadJournal(root/'journal','115-native://123/0','/115/a',fp,'b'*40)
+            self.assertTrue(p.exists())
+
+    def test_actual_oss_sdk_signs_stream_and_callback(self):
+        import io
+        import requests
+        from datetime import datetime,timedelta,timezone
+        from app.direct115 import OSSUpload
+        import oss2
+        calls=[];payload=b'abcdef'*10000
+        token={'endpoint':'http://oss-cn-shenzhen.aliyuncs.com','AccessKeyId':'test-id','AccessKeySecret':'test-secret','SecurityToken':'test-sts','expiration':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()}
+        n=Mock();n.request.return_value={'data':token}
+        info={'bucket':'test-bucket','object':'object','callback':{'callback':'{}','callback_var':'{}'}}
+        def response(method,url,**kw):
+            self.assertTrue(url.startswith('https://test-bucket.oss-cn-shenzhen.aliyuncs.com/'))
+            self.assertIs(kw['allow_redirects'],False)
+            self.assertEqual(kw['headers']['x-oss-security-token'],'test-sts')
+            self.assertTrue(kw['headers']['Authorization'].startswith('OSS test-id:'))
+            params=kw['params'];calls.append((method,dict(params)))
+            headers={};body=b''
+            if 'uploads' in params:
+                body=b'<InitiateMultipartUploadResult><Bucket>test-bucket</Bucket><Key>object</Key><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>'
+            elif method=='PUT':
+                self.assertEqual(params['uploadId'],'upload-1')
+                stream=kw['data'];data=b''.join(iter(lambda:stream.read(8192),b''))
+                self.assertEqual(data,payload)
+                crc=oss2.utils.Crc64();crc(data)
+                headers={'ETag':'"etag1"','x-oss-hash-crc64ecma':str(crc.crc)}
+            else:
+                self.assertEqual(params['uploadId'],'upload-1')
+                self.assertEqual(kw['headers']['x-oss-callback'],'e30=')
+                self.assertIn(b'etag1',kw['data'])
+                body=b'{"state":true}'
+            r=requests.Response();r.status_code=200;r.headers.update(headers);r.headers['Content-Length']=str(len(body));r.raw=io.BytesIO(body)
+            return r
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'a';p.write_bytes(payload)
+            with patch('requests.sessions.Session.request',side_effect=response),patch('app.direct115.time.sleep') as sleep:
+                OSSUpload(n,info,112*1024).upload(p,fingerprint(p),lambda _:None)
+            self.assertEqual([x[0] for x in calls],['POST','PUT','POST'])
+            self.assertAlmostEqual(sum(x.args[0] for x in sleep.call_args_list),len(payload)/(112*1024))
+            self.assertTrue(p.exists())

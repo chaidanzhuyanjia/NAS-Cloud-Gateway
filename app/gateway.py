@@ -149,30 +149,38 @@ class Gateway:
                 outcome=run_rapid(self,j.cloud,p,fp,h)
             if j.mode=='upload':
                 self.require_upload()
-                cp,exists=prepare_upload(self.ol,self.prefix,j.cloud,parts,allow_existing=True)
-                if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
-                if exists:
-                    outcome='已有目标复核（未上传）'
-                else:
-                    self.require_upload()
+                if getattr(self.ol,'direct',False) is True:
                     self.store.update(i,'uploading',0,size)
                     try:
                         rate=min(int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125,120*1024)
-                        if getattr(self.ol,'direct',False) is True:
-                            outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
-                        else:
+                        outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
+                    except (httpx.HTTPError,ValueError,OSError):
+                        outcome='直连上传未确认，重新查询目标（不自动重传）'
+                else:
+                    cp,exists=prepare_upload(self.ol,self.prefix,j.cloud,parts,allow_existing=True)
+                    if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
+                    if exists:
+                        outcome='已有目标复核（未上传）'
+                    else:
+                        self.require_upload()
+                        self.store.update(i,'uploading',0,size)
+                        try:
+                            rate=min(int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125,120*1024)
                             self.ol.put(cp,p,h,lambda n:progress('uploading',n),rate=rate)
                             outcome='OpenList 上传返回成功（是否秒传未知）'
-                    except (httpx.HTTPError,ValueError,OSError):
-                        outcome='上传响应异常，重新查询目标（未自动重传）'
+                        except (httpx.HTTPError,ValueError,OSError):
+                            outcome='上传响应异常，重新查询目标（未自动重传）'
             self.store.update(i,'verifying',0,size)
-            d=self.ol.get(cp)
+            d=self.ol.confirm(cp,size,h) if getattr(self.ol,'direct',False) is True and j.mode!='verify' else self.ol.get(cp)
             if d.get('is_dir') or d.get('size')!=size: raise ValueError('云端大小不符或不是文件')
             rh=remote_sha1(d)
             if rh is None: raise ValueError('云端未提供明确 SHA-1，不能确认完整性')
             if rh!=h: raise ValueError('SHA-1 不一致')
             if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
             self.evidence.record(i,j.local,cp,self.ol.base,fp,h)
+            if getattr(self.ol,'direct',False) is True:
+                try:self.ol.finish(cp,fp,h)
+                except (OSError,ValueError):pass # verified data remains valid; stale journal is conservative
             self.store.update(i,'verified',size,size,outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件')
         except Exception as e:
             # Do not store upstream error strings that may contain private URLs/tokens.
@@ -311,7 +319,7 @@ def reverify_job(req:Request,ident:str,b:RecoveryRequest):
     with req.app.state.config_lock:
         g=req.app.state.g
         if b.expected_base.rstrip('/')!=g.ol.base:
-            raise HTTPException(409,'OpenList 服务地址已变化，请刷新')
+            raise HTTPException(409,'云端账户或服务地址已变化，请刷新')
         job=Job(**recovery_target(g,ident,b.expected_prefix))
         return {'ids':g.submit([job])}
 

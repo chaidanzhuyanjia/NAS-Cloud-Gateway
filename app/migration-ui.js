@@ -155,7 +155,10 @@ async function compactJobs(){
             cell(tr,label);const a=cell(tr,stages[x.state]||x.state);a.className='jobActions';
             if(x.detail){const detail=node('details','pathDetail');detail.append(node('summary','', '结果详情'),node('div','',x.detail));a.append(detail)}
             if(x.state==='queued')a.append(button('取消排队',async()=>{try{await api('/api/jobs/'+encodeURIComponent(x.id)+'/cancel',{method:'POST',headers:{'X-Gateway-Action':'1'}});await jobs()}catch(e){error(e)}}));
-            if(['interrupted','blocked','cancelled'].includes(x.state))a.append(button('重新核验',()=>reverify(x).catch(error)));
+            if(['interrupted','blocked','cancelled'].includes(x.state)){
+                if(x.mode==='upload')a.append(button('继续迁移',()=>retryUpload(x).catch(error)));
+                a.append(button('重新核验',()=>reverify(x).catch(error)));
+            }
             if(x.state==='verified')a.append(button('安全清理',()=>showEvidence(x).catch(error)));
             for(const [i,detail] of [...tr.querySelectorAll('details')].entries())detail.open=opened.has(x.id+':'+i);
         }

@@ -1,7 +1,10 @@
 """Native 115 filesystem and OSS transfer; OpenList is not contacted in this mode."""
 import base64
 import hashlib
+import json
 import logging
+import os
+from pathlib import Path
 import re
 import threading
 import time
@@ -9,6 +12,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from .native115 import Native115, SHA, PICK, native_matches
+from .settings import save
 
 PAYLOAD_CAP = 112 * 1024
 PART_MIN = 8 * 1024 * 1024
@@ -19,10 +23,10 @@ def rate_bytes(rate):
 
 class LimitedReader:
     """Return exactly the requested section length, with no accumulated idle burst."""
-    def __init__(self, stream, size, rate, progress, sleep=time.sleep):
+    def __init__(self, stream, size, rate, progress, sleep=None):
         self.stream, self.size, self.rate, self.progress = stream,size,rate,progress
         self.offset=0
-        self.sleep=sleep
+        self.sleep=sleep or time.sleep
     @property
     def len(self):
         return self.size
@@ -54,6 +58,28 @@ def callback_headers(info):
         raise ValueError('115上传回调参数不完整')
     return {'x-oss-callback':base64.b64encode(c['callback'].encode()).decode(),
             'x-oss-callback-var':base64.b64encode(c['callback_var'].encode()).decode()}
+
+class UploadJournal:
+    """One checkpoint per account/root/target; refuse a changed local source."""
+    def __init__(self,directory,identity,path,fp,digest):
+        directory=Path(directory);directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+        key=hashlib.sha256(json.dumps([identity,path],ensure_ascii=False).encode()).hexdigest()
+        self.path=directory/(key+'.json')
+        self.expected={'version':1,'identity':identity,'target':path,'fp':list(fp),'sha1':digest}
+        self.data=None
+        if self.path.exists():
+            self.data=json.loads(self.path.read_text(encoding='utf-8'))
+            if not isinstance(self.data,dict) or any(self.data.get(k)!=v for k,v in self.expected.items()):
+                raise ValueError('该目标存在其他源文件的未完成上传记录，禁止覆盖')
+    def write(self,**fields):
+        self.data={**self.expected,**(self.data or {}),**fields}
+        save(self.path,self.data)
+        if hasattr(os,'O_DIRECTORY'):
+            fd=os.open(self.path.parent,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+    def clear(self):
+        self.path.unlink(missing_ok=True)
 
 class OSSUpload:
     """Sequential multipart via official SDK. Refresh only explicit rejected STS operations."""
@@ -89,23 +115,65 @@ class OSSUpload:
         self.expiry=expiry
     def operation(self,fn,seconds=30):
         if self.bucket is None or time.time()+seconds+30>=self.expiry:self.refresh()
+        if time.time()+seconds+15>=self.expiry:raise ValueError('当前分片预计耗时超过临时凭证有效期')
         try:return fn(self.bucket)
         except Exception as e:
             if getattr(e,'code',None)!='SecurityTokenExpired':raise
         self.refresh()
+        if time.time()+seconds+15>=self.expiry:raise ValueError('当前分片预计耗时超过临时凭证有效期')
         return fn(self.bucket)
-    def upload(self,p,fp,progress):
+    def remote_parts(self,upload_id):
+        rows={};marker=''
+        for _ in range(11):
+            result=self.operation(lambda b:b.list_parts(self.key,upload_id,marker=marker,max_parts=1000))
+            for x in result.parts:
+                if type(x.part_number) is not int or not 1<=x.part_number<=10000 or x.part_number in rows:
+                    raise ValueError('OSS分片列表异常')
+                rows[x.part_number]=x
+            if not result.is_truncated:return rows
+            next_marker=str(result.next_marker)
+            if not next_marker.isdecimal() or int(next_marker)<=int(marker or '0'):
+                raise ValueError('OSS分片分页异常')
+            marker=next_marker
+        raise ValueError('OSS分片列表超限')
+    def upload(self,p,fp,progress,journal=None):
         from .gateway import fingerprint
         import oss2
         size=fp[2]
         if not size:raise ValueError('空文件不支持此上传协议')
-        part=max(PART_MIN,((size+9999)//10000+1024*1024-1)//(1024*1024)*(1024*1024))
-        if part>PART_MAX:raise ValueError('文件超过OSS分片限制')
+        # Prefer 8 MiB, bounded by 10,000 parts; lower rates use smaller parts where possible.
+        preferred=min(PART_MIN,max(1024*1024,self.rate*120))
+        part=max(preferred,((size+9999)//10000+1024*1024-1)//(1024*1024)*(1024*1024))
+        record=journal.data if journal else None
+        if record and record.get('part_size'):part=record['part_size']
+        if type(part) is not int or not 100*1024<=part<=PART_MAX or (size+part-1)//part>10000:
+            raise ValueError('文件超过OSS分片限制')
         if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
         try:
-            upload_id=self.operation(lambda b:b.init_multipart_upload(self.key)).upload_id
-            if not isinstance(upload_id,str) or not upload_id:raise ValueError('OSS分片初始化未确认')
-            parts=[];offset=0
+            if record and record.get('phase')=='parts':
+                upload_id=record.get('upload_id')
+                if not isinstance(upload_id,str) or not upload_id:raise ValueError('OSS续传编号无效')
+                confirmed=record.get('parts')
+                if not isinstance(confirmed,list):raise ValueError('OSS续传记录异常')
+                remote=self.remote_parts(upload_id)
+                offset=0;parts=[]
+                for i,x in enumerate(confirmed,1):
+                    r=remote.get(i);n=min(part,size-offset)
+                    if n<=0 or x.get('number')!=i or x.get('size')!=n or not r or r.etag!=x.get('etag') or r.size!=n:
+                        raise ValueError('OSS已上传分片与本地记录不一致，未重传')
+                    parts.append(oss2.models.PartInfo(i,r.etag,size=n,part_crc=x.get('crc')))
+                    offset+=n
+                # An unjournaled next part can be overwritten under the same upload ID.
+                if set(remote)-set(range(1,len(parts)+2)):
+                    raise ValueError('OSS存在无法解释的分片，停止续传')
+                progress(offset)
+            else:
+                if record and record.get('phase')!='new':raise ValueError('此前分片初始化结果不明确，禁止重复创建')
+                if journal:journal.write(phase='initializing',part_size=part,parts=[])
+                upload_id=self.operation(lambda b:b.init_multipart_upload(self.key)).upload_id
+                if not isinstance(upload_id,str) or not upload_id:raise ValueError('OSS分片初始化未确认')
+                if journal:journal.write(phase='parts',upload_id=upload_id,parts=[])
+                confirmed=[];parts=[];offset=0
             with p.open('rb') as f:
                 while offset<size:
                     if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
@@ -118,9 +186,13 @@ class OSSUpload:
                         return result
                     result=self.operation(send,seconds=n/self.rate)
                     parts.append(oss2.models.PartInfo(number,result.etag,size=n,part_crc=result.crc))
+                    confirmed.append({'number':number,'etag':result.etag,'size':n,'crc':result.crc})
+                    if journal:journal.write(parts=confirmed)
                     offset+=n
             if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
+            if journal:journal.write(phase='completing')
             self.operation(lambda b:b.complete_multipart_upload(self.key,upload_id,parts,headers=self.headers))
+            if journal:journal.write(phase='awaiting_verification')
             progress(size)
         finally:
             if self.session is not None:self.session.session.close()
@@ -135,6 +207,7 @@ class NativeCloud:
         self.token=bool(values.get('PAN115_ACCESS_TOKEN') or (tokens and values.get('PAN115_REFRESH_TOKEN')))
         self.native=Native115(values.get('PAN115_ACCESS_TOKEN',''),values.get('PAN115_ROOT_CID',''),tokens=tokens,refresh=values.get('PAN115_REFRESH_TOKEN',''),transport=transport) if self.token and values.get('PAN115_ROOT_CID') else None
         self._uid=None;self._lock=threading.RLock()
+        self.journal_dir=tokens.path.with_name('direct-uploads') if tokens is not None else None
     @property
     def base(self):
         with self._lock:
@@ -148,7 +221,9 @@ class NativeCloud:
     def ready(self):
         try:
             import oss2
-            return bool(self.base)
+            _=self.base
+            d=self.native.request('GET','/open/user/info').get('data')
+            return isinstance(d,dict) and str(d.get('user_id',''))==self._uid
         except Exception:return False
     def relative(self,path):
         from .gateway import parts
@@ -184,22 +259,71 @@ class NativeCloud:
         if seg[-1] in self.native.entries(cid):raise ValueError('115同名对象已存在')
         self.native.request('POST','/open/folder/add',data={'pid':cid,'file_name':seg[-1]})
         return {}
+    def ensure_parent(self,segments):
+        cid=self.native.cid
+        for name in segments:
+            rows=self.native.entries(cid)
+            if name not in rows:
+                self.native.request('POST','/open/folder/add',data={'pid':cid,'file_name':name})
+                rows=self.native.entries(cid)
+            row=rows.get(name)
+            if not row or str(row.get('fc'))!='0' or str(row.get('aid','1'))!='1':
+                raise ValueError('无法确认目标文件夹')
+            cid=str(row['fid'])
+        return cid
+    def journal(self,path,fp,digest):
+        return UploadJournal(self.journal_dir,self.base,path,fp,digest) if self.journal_dir else None
     def transfer(self,path,p,fp,digest,progress,rapid_only=False,rate=PAYLOAD_CAP):
         from .gateway import fingerprint
         seg=self.relative(path)
         if not seg:raise ValueError('115目标文件不能为空')
-        cid=self.native.parent(seg[:-1]);name=seg[-1]
+        cid=self.native.parent(seg[:-1]) if rapid_only else self.ensure_parent(seg[:-1])
+        name=seg[-1];journal=self.journal(path,fp,digest);record=journal.data if journal else None
         old=self.native.entries(cid).get(name)
-        if old is not None:
-            if not native_matches(old,fp[2],digest):raise ValueError('115同名对象不同或未完成，禁止覆盖')
+        if old is not None and native_matches(old,fp[2],digest):
             return '115已有文件，完整性核验'
-        info=self.native.initialize(cid,name,p,fp,digest)
-        if info.get('status')==2:return '115原生秒传命中（未传文件内容）'
-        if info.get('status')!=1:raise ValueError('115上传初始化状态未确认')
-        if rapid_only:raise ValueError('115秒传未命中，未传文件内容')
-        OSSUpload(self.native,info,min(rate,PAYLOAD_CAP)).upload(p,fp,progress)
+        if old is not None and (rapid_only or not record or str(old.get('fc'))!='1' or str(old.get('fta'))=='1' or old.get('pc')!=record.get('pick_code')):
+            raise ValueError('115同名对象不同或未完成，禁止覆盖')
+        if record:
+            if rapid_only:raise ValueError('已有分片上传记录，请使用自动迁移继续')
+            if record.get('phase') in ('completing','awaiting_verification'):
+                return '此前分片完成请求已发送，仅重新核验'
+            if record.get('phase') not in ('new','parts') or not PICK.fullmatch(str(record.get('pick_code',''))):
+                raise ValueError('此前分片初始化结果不明确，未重新创建')
+            info=self.native.request('POST','/open/upload/resume',data={'file_size':str(fp[2]),'target':'U_1_'+cid,'fileid':digest.upper(),'pick_code':record['pick_code']}).get('data')
+            if not isinstance(info,dict) or info.get('bucket')!=record.get('bucket') or info.get('object')!=record.get('object') or info.get('pick_code')!=record['pick_code']:
+                raise ValueError('115续传对象与原记录不一致')
+        else:
+            info=self.native.initialize(cid,name,p,fp,digest)
+            if info.get('status')==2:return '115原生秒传命中（未传文件内容）'
+            if info.get('status')!=1:raise ValueError('115上传初始化状态未确认')
+            if rapid_only:raise ValueError('115秒传未命中，未传文件内容')
+        try:
+            upload=OSSUpload(self.native,info,min(rate,PAYLOAD_CAP))
+            if journal and not record:
+                pc=info.get('pick_code')
+                if not isinstance(pc,str) or not PICK.fullmatch(pc):raise ValueError('115未返回有效续传编号')
+                journal.write(phase='new',pick_code=pc,bucket=info['bucket'],object=info['object'])
+            upload.upload(p,fp,progress,journal=journal)
+        except ValueError:raise
+        except Exception:raise ValueError('OSS上传中断；源文件保留，请重新提交同一目标以续传或核验') from None
         if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
         return '115 OSS直连上传返回成功'
+    def confirm(self,path,size,digest,attempts=4):
+        from .gateway import remote_sha1
+        import httpx
+        for i in range(attempts):
+            try:
+                d=self.get(path)
+                if not d.get('is_dir') and d.get('size')==size and remote_sha1(d)==digest:return d
+                if d.get('is_dir') or (remote_sha1(d) and remote_sha1(d)!=digest):raise ValueError('115同名文件内容不符')
+            except (ValueError,httpx.HTTPError,OSError):
+                if i+1==attempts:raise ValueError('115文件完整性尚未确认；源文件保留') from None
+            if i+1<attempts:time.sleep(1+i)
+        raise ValueError('115文件完整性尚未确认；源文件保留')
+    def finish(self,path,fp,digest):
+        journal=self.journal(path,fp,digest)
+        if journal and journal.data:journal.clear()
     def put(self,path,p,digest,progress,rate=PAYLOAD_CAP):
         from .gateway import fingerprint
         return self.transfer(path,p,fingerprint(p),digest,progress,rate=rate)

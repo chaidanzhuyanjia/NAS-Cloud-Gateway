@@ -101,5 +101,12 @@ def cloud_diagnostic(gateway, path):
     data = gateway.ol.get(cp)
     if data.get('is_dir'):
         return {'state': 'directory_ok', 'route': None, 'detail': '目录元数据可用'}
+    if getattr(gateway.ol,'direct',False) is True:
+        from urllib.parse import urlsplit
+        try:
+            url,mode=gateway.ol.link(cp,metadata=data)
+            return {'state':'link_candidate','route':mode,'candidate_host':urlsplit(url).hostname,'candidate_scheme':'https','size':data.get('size'),'sha1_available':remote_sha1(data) is not None,'detail':'115直链已确认，未下载验证'}
+        except ValueError:
+            return {'state':'link_blocked','detail':'115直链未确认，请核实下载域名配置','size':data.get('size'),'sha1_available':remote_sha1(data) is not None}
     return {**inspect_route(gateway.ol, cp, data), 'size': data.get('size'),
             'sha1_available': remote_sha1(data) is not None}

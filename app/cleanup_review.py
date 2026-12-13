@@ -79,7 +79,7 @@ def associate(g, cloud, strm_directory):
         from .gateway import cloudpath, remote_sha1
         import httpx
         try:
-            remote=g.ol.get(cloudpath(g.prefix,cloud)); row=client_from(g).find(cloud)
+            remote=g.ol.get(cloudpath(g.prefix,cloud)); row=(g.ol.native if getattr(g.ol,'direct',False) is True else client_from(g)).find(cloud)
             digest=remote_sha1(remote); code=row.get('pc','') if row else ''
             if digest and native_matches(row,remote.get('size'),digest) and isinstance(code,str) and PICK.fullmatch(code):
                 pickcode=code; pickcode_status='原生元数据交叉核验一致'
