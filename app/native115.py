@@ -1,5 +1,6 @@
 """Native 115 Open Platform hash-only upload; never upload file content to OSS."""
 import hashlib
+import logging
 import re
 from urllib.parse import urlsplit, parse_qsl
 import httpx
@@ -43,7 +44,10 @@ class Native115:
             if method != 'GET': raise ValueError('115写入响应未确认，已刷新授权，请重新查询目标')
             d, rejected = send(new)
         if rejected or not isinstance(d, dict) or d.get('state') is not True:
-            raise ValueError('115开放平台请求失败或授权已失效')
+            code=str(d.get('code','')) if isinstance(d,dict) else ''
+            if not re.fullmatch(r'[0-9]{1,12}',code):code='unknown'
+            logging.getLogger('gateway').warning('115 API failure method=%s route=%s code=%s',method,path,code)
+            raise ValueError('115开放平台请求失败或授权已失效（业务码 '+code+'）')
         return d
 
     def list_page(self,cid,offset):
@@ -61,7 +65,13 @@ class Native115:
             names.add(name);ids.add(fid)
         return total,rows
 
-    def entries(self, cid):
+    def entries(self,cid):
+        for attempt in range(2):
+            try:return self._entries(cid)
+            except ValueError as e:
+                if attempt or str(e) not in ('115目录扫描期间变化','115目录条目或分页冲突'):raise
+
+    def _entries(self, cid):
         rows, expected, ids = {}, None, set()
         for _ in range(10000):
             d = self.request('GET', '/open/ufile/files', params={'cid':cid,'offset':len(rows),'limit':100,'cur':1,'show_dir':1,'o':'file_name','asc':1})

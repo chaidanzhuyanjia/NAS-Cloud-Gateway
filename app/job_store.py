@@ -18,6 +18,7 @@ class JobStore:
             c.execute('create table if not exists jobs(id text primary key, local text, cloud text, mode text, state text, done integer, total integer, detail text, updated real)')
             c.execute('create index if not exists jobs_state_cloud on jobs(state,cloud)')
             c.execute('create index if not exists jobs_updated on jobs(updated,id)')
+            c.execute('create table if not exists media_hash_cache(fp text primary key, sha1 text not null, updated real not null)')
             # Never replay an upload automatically after uncertain shutdown.
             c.execute("update jobs set state='interrupted',detail='服务重启，请重新核验或预览后提交' where state in ('queued','hashing','uploading','verifying')")
 
@@ -61,9 +62,23 @@ class JobStore:
         with closing(self.db()) as c:
             return c.execute("update jobs set state='cancelled',detail='用户取消排队任务；未开始处理',updated=? where id=? and state='queued'", (time.time(), ident)).rowcount == 1
 
+    def cancel_queued(self):
+        with closing(self.db()) as c:
+            return c.execute("update jobs set state='cancelled',detail='用户批量取消排队；未开始处理',updated=? where state='queued'", (time.time(),)).rowcount
+
     def update(self, id, state, done=0, total=0, detail=''):
         with closing(self.db()) as c:
             c.execute("update jobs set state=?,done=?,total=?,detail=?,updated=? where id=? and state!='cancelled'", (state, done, total, detail, time.time(), id))
+
+    def hash_lookup(self, key):
+        with closing(self.db()) as c:
+            row=c.execute('select sha1 from media_hash_cache where fp=?',(key,)).fetchone()
+            return row['sha1'] if row else None
+
+    def hash_save(self,key,digest):
+        with closing(self.db()) as c:
+            c.execute('insert or replace into media_hash_cache values(?,?,?)',(key,digest,time.time()))
+            c.execute('delete from media_hash_cache where fp in (select fp from media_hash_cache order by updated desc limit -1 offset 20000)')
 
     def active_count(self):
         with closing(self.db()) as c:

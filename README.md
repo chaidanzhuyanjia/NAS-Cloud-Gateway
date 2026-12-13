@@ -22,6 +22,10 @@ docker compose -f compose.yaml exec -T gateway python -c "import urllib.request;
 
 网页确认115根目录及真实文件后，执行 `docker rm nas115-migration-openlist`。旧数据目录只在确认独占刷新、真实秒传/上传以及所有其他应用均无依赖后按用户选择删除；不要删除挂载目录/volume1/CloudNAS/mount/115或媒体目录。此前旧的OpenList环境字段不再被读取，导入后旧设置字段从持久配置移除。旧compose叠加服务不再使用，不能使用 --remove-orphans 清理不相关容器。
 
+## 已接管授权的群晖日常升级（优先使用）
+
+生产已确认 `compose.media-recovery.yaml` 的 `group_add: ["100"]` 及 `/volume1/Download/movies:/media/movies:ro`、`/volume1/Download/TV:/media/TV:ro` 可读取。后续更新必须保留该覆盖文件、.env 和 data/。不要再执行上面的首次授权接管步骤。先取消排队并确认运行任务结束，再使用两个 compose 文件构建及重建 gateway；不使用 --remove-orphans。
+
 ## 日常
 
 仅人工选择允许迁移的影视，默认不删除源文件；先预览再提交。仅秒传不会发送文件内容；普通上传需要UPLOAD_ENABLED=true，OSS文件载荷上限112 KiB/s，实际公网总流量须测量。失败时不盲目重传；重新核验或显式续传。旧云端证据需重新核验；安全清理仍须独立宿主机保护及真实STRM/Emby、QB、硬链接验收。现有源码部署路径和账号不变；不使用GitHub Actions。真实NAS部署、真实115授权/OSS及生产删除待验收。

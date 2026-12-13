@@ -21,6 +21,13 @@ from pydantic import BaseModel, Field
 log=logging.getLogger('gateway')
 security=HTTPBasic()
 
+def log_safe_failure(stage,exc):
+    # Never log raw exception messages, request URLs, headers, bodies or locals.
+    import traceback
+    status=exc.response.status_code if isinstance(exc,httpx.HTTPStatusError) else None
+    frames=' > '.join(f'{Path(f.filename).name}:{f.lineno}:{f.name}' for f in traceback.extract_tb(exc.__traceback__))
+    log.warning('stage=%s error=%s http=%s errno=%s stack=%s',stage,type(exc).__name__,status,getattr(exc,'errno',None),frames)
+
 def env(k, default=''): return os.environ.get(k,default)
 def flag(k): return env(k).lower()=='true'
 def parts(s):
@@ -92,6 +99,18 @@ class Gateway:
             for i,j in zip(ids,normalized):
                 self.pool.submit(self.run,i,j)
         return ids
+    def cached_hash(self,p,fp,progress):
+        # Include ctime, link count and exact path; never use cache as cleanup evidence.
+        key=json.dumps([str(p),*fp],ensure_ascii=False)
+        digest=self.store.hash_lookup(key)
+        if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{40}',digest):
+            digest=sha1_file(p,progress)
+            if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
+            self.store.hash_save(key,digest)
+        if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
+        progress(fp[2])
+        return digest
+
     def run(self,i,j):
         if not self.store.claim(i):
             return
@@ -101,8 +120,11 @@ class Gateway:
             def progress(state,n):
                 t=time.monotonic()
                 if t-last[0]>=0.5 or n==size: self.store.update(i,state,n,size); last[0]=t
+            if j.mode=='upload':self.require_upload()
+            if getattr(self.ol,'direct',False) is True:
+                self.ol.preflight(cp,size,j.mode)
             self.store.update(i,'hashing',0,size)
-            h=sha1_file(p,lambda n:progress('hashing',n))
+            h=self.cached_hash(p,fp,lambda n:progress('hashing',n))
             if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
             outcome='核验任务'
             if j.mode=='rapid':
@@ -113,7 +135,8 @@ class Gateway:
                 self.store.update(i,'uploading',0,size)
                 try:
                     outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=int(getattr(self,'settings',{}).get('UPLOAD_RATE_KBPS','1000'))*125)
-                except (httpx.HTTPError,ValueError,OSError):
+                except (httpx.HTTPError,ValueError,OSError) as exc:
+                    log_safe_failure('transfer',exc)
                     outcome='直连上传未确认，重新查询目标（不自动重传）'
             self.store.update(i,'verifying',0,size)
             d=self.ol.confirm(cp,size,h) if getattr(self.ol,'direct',False) is True and j.mode!='verify' else self.ol.get(cp)
@@ -129,7 +152,8 @@ class Gateway:
             self.store.update(i,'verified',size,size,outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件')
         except Exception as e:
             # Do not store upstream error strings that may contain private URLs/tokens.
-            msg=str(e) if type(e) is ValueError else '上游或文件操作失败，请检查配置及服务状态'
+            log_safe_failure('migration',e)
+            msg=str(e) if type(e) is ValueError else '上游或文件操作失败，请检查容器日志'
             self.store.update(i,'blocked',detail=msg)
     def local_list(self,path):
         p=safe_local(self.root,path)
@@ -240,6 +264,11 @@ def jobs(req:Request): return req.app.state.g.store.rows()
 @app.get('/api/jobs/page',dependencies=[Depends(auth)])
 def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
     return req.app.state.g.store.page(limit,offset,state)
+@app.post('/api/jobs/cancel-queued',dependencies=[Depends(auth),Depends(mutation)])
+def cancel_queued(req:Request):
+    with req.app.state.config_lock:
+        return {'cancelled':req.app.state.g.store.cancel_queued()}
+
 @app.post('/api/jobs/{ident}/cancel',dependencies=[Depends(auth),Depends(mutation)])
 def cancel_job(req:Request,ident:str):
     if not req.app.state.g.store.cancel(ident):

@@ -45,10 +45,18 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.plan(['TV/Show/outside'])
 
     def test_queue_capacity_no_truncation(self):
-        for i in range(100): (self.root/'TV'/'Show'/str(i)).touch()
+        for i in range(100): (self.root/'TV'/'Show'/(str(i)+'.mkv')).touch()
         from unittest.mock import patch
         with patch('app.migration_plan.MAX_JOBS',100):
             with self.assertRaisesRegex(ValueError, '100'): self.plan(['TV/Show'])
+
+    def test_media_filter(self):
+        (self.root/'TV'/'Show'/'poster.jpg').write_bytes(b'jpg')
+        (self.root/'TV'/'Show'/'ep.srt').write_bytes(b'sub')
+        self.assertEqual(self.plan(['TV/Show'])['count'],1)
+        p=build_plan(self.g,PlanRequest(sources=['TV/Show'],destination='Films',include_extras=True))
+        self.assertEqual(p['count'],3)
+        self.assertNotEqual(p['revision'],self.plan(['TV/Show'])['revision'])
 
     def test_mount_readability(self):
         self.assertEqual(mount_status(self.root)[0]['name'], 'TV')

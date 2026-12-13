@@ -24,11 +24,11 @@ function invalidateMigration(){
 }
 function renderModes(){
     for(const id of ['planMode','mode']){
-        const e=$(id);for(const o of e.options){if(o.value==='upload')o.disabled=!migrationModes.upload;if(o.value==='rapid'){o.disabled=!migrationModes.rapid;o.hidden=!migrationModes.rapid}}
-        if(e.selectedOptions[0]?.disabled)e.value=migrationModes.upload?'upload':'verify';
+        const e=$(id);for(const o of e.options){if(o.value==='upload')o.disabled=!migrationModes.upload;if(o.value==='rapid'){o.disabled=!migrationModes.rapid;o.hidden=false}}
+        // Keep the user's chosen mode even if unavailable; never silently downgrade.
     }
     const mode=$('planMode').value;
-    $('modeHint').textContent=!migrationModes.loaded?'正在检查迁移服务…':mode==='upload'?'优先尝试秒传；未命中时限速上传。':mode==='rapid'?'未命中时跳过，不发送完整文件。':migrationModes.upload?'只检查已有云端文件。':'普通迁移暂不可用，仅可核验已有文件。';
+    $('modeHint').textContent=!migrationModes.loaded?'正在检查迁移服务…':mode==='upload'?(migrationModes.upload?'优先秒传；未命中时限速上传。':'自动迁移未启用，请在服务器启用上传或明确选择仅秒传。'):mode==='rapid'?(migrationModes.rapid?'自动创建目录，未命中时不发送文件内容。':'115授权尚未就绪。'):'只核验已存在的云端文件，不会迁移。';
     $('modeCurrent').textContent=mode==='upload'?'自动迁移':mode==='rapid'?'仅秒传':'仅核验';
     $('submitPlan').textContent=mode==='verify'?'确认核验':mode==='rapid'?'确认秒传':'确认迁移';
     $('previewPlan').textContent=mode==='verify'?'检查核验计划':'检查迁移计划';
@@ -39,7 +39,7 @@ async function loadMigrationModes(){
         const d=await api('/api/settings');if(n!==modeGeneration)return;
         const v=d.values||{},prior=$('planMode').value;
         migrationModes={loaded:true,upload:d.upload_enabled===true,rapid:!!((v.PAN115_ACCESS_TOKEN_SET||v.PAN115_REFRESH_TOKEN_SET)&&/^\d+$/.test(String(v.PAN115_ROOT_CID??'')))};
-        if(!modeChosen&&migrationModes.upload)$('planMode').value='upload';
+        
         renderModes();if(prior!==$('planMode').value)invalidateMigration();
     }catch(e){if(n!==modeGeneration)return;migrationModes={loaded:true,upload:false,rapid:false};renderModes();invalidateMigration()}
     finally{if(n===modeGeneration)renderMigration()}
@@ -78,6 +78,7 @@ function renderMigration(){
     $('selectedDestination').title=migrationDestination===null?'':('/'+migrationDestination);
     $('browseSource').disabled=migrationBusy;$('browseTarget').disabled=migrationBusy;$('planMode').disabled=migrationBusy;
     const m=$('planMode').value,allowed=m==='verify'||(m==='upload'&&migrationModes.upload)||(m==='rapid'&&migrationModes.rapid);
+    $('includeExtras').disabled=migrationBusy;
     $('previewPlan').disabled=migrationBusy||!n||migrationDestination===null||!migrationModes.loaded||!allowed;
     $('submitPlan').hidden=!migrationPreview;$('submitPlan').disabled=migrationBusy||!migrationPreview||!allowed;
 }
@@ -173,7 +174,7 @@ async function compactJobs(){
             if(['hashing','uploading','verifying','verified'].includes(x.state)){
                 const pr=node('progress');pr.max=100;pr.value=x.state==='verified'?100:x.total?Math.min(100,100*x.done/x.total):0;label.append(pr,node('small','fileMeta',(x.state==='verified'?'已核验':'当前阶段')+' '+Math.round(pr.value)+'%'));
             }
-            cell(tr,label);const a=cell(tr,stages[x.state]||x.state);a.className='jobActions';
+            cell(tr,label);const a=cell(tr,stages[x.state]||x.state);a.className='jobActions';a.append(node('small','fileMeta',({upload:'自动迁移',rapid:'仅秒传',verify:'仅核验'})[x.mode]||x.mode));
             if(x.detail){const detail=node('details','pathDetail');detail.append(node('summary','', '结果详情'),node('div','',x.detail));a.append(detail)}
             if(x.state==='queued')a.append(button('取消排队',async()=>{try{await api('/api/jobs/'+encodeURIComponent(x.id)+'/cancel',{method:'POST',headers:{'X-Gateway-Action':'1'}});await jobs()}catch(e){error(e)}}));
             if(['interrupted','blocked','cancelled'].includes(x.state)){
@@ -206,11 +207,13 @@ function initMigration(){
     $('cancelTarget').onclick=()=>show('jobs');
     $('clearSources').onclick=()=>{migrationSources.clear();selectionChanged()};
     $('sourceDetails').ontoggle=renderSelection;$('selectionPrev').onclick=()=>{selectionPage--;renderSelection()};$('selectionNext').onclick=()=>{selectionPage++;renderSelection()};
+    $('includeExtras').onchange=()=>{invalidateMigration();renderMigration()};
+    $('cancelQueued').onclick=async()=>{if(!window.confirm('取消全部尚未开始的排队任务？当前运行任务不受影响。'))return;const b=$('cancelQueued');b.disabled=true;try{const d=await api('/api/jobs/cancel-queued',{method:'POST',headers:{'X-Gateway-Action':'1'}});notice('已取消 '+d.cancelled+' 条排队任务');await jobs()}catch(e){error(e)}finally{b.disabled=false}};
     $('planMode').onchange=()=>{modeChosen=true;invalidateMigration();renderModes();renderMigration()};
     $('planPrev').onclick=()=>{planPage=Math.max(0,planPage-1);renderPlanRows()};$('planNext').onclick=()=>{planPage++;renderPlanRows()};
     $('previewPlan').onclick=async()=>{
         if(migrationBusy)return;invalidateMigration();const generation=migrationGeneration;
-        const data={sources:[...migrationSources],destination:migrationDestination,mode:$('planMode').value};
+        const data={sources:[...migrationSources],destination:migrationDestination,mode:$('planMode').value,include_extras:$('includeExtras').checked};
         migrationBusy=true;renderMigration();notice();$('planSummary').textContent='正在检查文件…';
         try{
             const d=await api('/api/migration/plan',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(data)});

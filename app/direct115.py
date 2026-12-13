@@ -271,13 +271,26 @@ class NativeCloud:
                 raise ValueError('无法确认目标文件夹')
             cid=str(row['fid'])
         return cid
+    def preflight(self,path,size,mode):
+        seg=self.relative(path)
+        if not seg:raise ValueError('115目标文件不能为空')
+        if mode=='verify':
+            d=self.get(path)
+            if d.get('is_dir') or d.get('size')!=size:raise ValueError('云端大小不符或不是文件')
+        else:
+            cid=self.ensure_parent(seg[:-1])
+            old=self.native.entries(cid).get(seg[-1])
+            if old and (str(old.get('fc'))!='1' or (str(old.get('fta'))=='1' and old.get('fs')!=size)):
+                raise ValueError('115同名对象类型或大小不同，禁止覆盖')
+        # Transfer/get still rechecks remote state; preflight is not evidence.
+
     def journal(self,path,fp,digest):
         return UploadJournal(self.journal_dir,self.base,path,fp,digest) if self.journal_dir else None
     def transfer(self,path,p,fp,digest,progress,rapid_only=False,rate=PAYLOAD_CAP):
         from .gateway import fingerprint
         seg=self.relative(path)
         if not seg:raise ValueError('115目标文件不能为空')
-        cid=self.native.parent(seg[:-1]) if rapid_only else self.ensure_parent(seg[:-1])
+        cid=self.ensure_parent(seg[:-1])
         name=seg[-1];journal=self.journal(path,fp,digest);record=journal.data if journal else None
         old=self.native.entries(cid).get(name)
         if old is not None and native_matches(old,fp[2],digest):

@@ -47,5 +47,9 @@ class Tokens:
                     raise ValueError('刷新响应不完整')
                 save(self.path, {'seed':row['seed'],'access':a,'refresh':b,'expires':time.time()+seconds,'pending':False})
                 return a
+            except (httpx.ConnectTimeout,httpx.ConnectError,httpx.PoolTimeout):
+                # No established HTTP request: preserve the original seed for a later explicit request.
+                save(self.path,{**row,'pending':False})
+                raise ValueError('115刷新连接失败，未确认发送请求；可重新检查连接') from None
             except (OSError, ValueError, httpx.HTTPError, AttributeError, TypeError):
                 raise ValueError('115刷新未确认，请重新授权；未自动重复刷新') from None

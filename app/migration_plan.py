@@ -9,12 +9,14 @@ from pydantic import BaseModel, Field
 
 from .job_store import MAX_BATCH as MAX_JOBS
 SYSTEM_NAMES = {'@eadir', '#recycle', '@tmp', '.snapshot'}
+MEDIA_SUFFIXES = set('.mkv .mp4 .m4v .avi .mov .wmv .flv .webm .ts .m2ts .mts .mpg .mpeg .rmvb .vob .iso .mp3 .flac .wav .aac .m4a .alac .ogg .opus .ape .dsf .dff .wma'.split())
 
 
 class PlanRequest(BaseModel):
     sources: list[str] = Field(min_length=1, max_length=MAX_JOBS)
     destination: str = Field(default='', max_length=2048)
     mode: str = 'verify'
+    include_extras: bool = False
 
 
 class SubmitRequest(PlanRequest):
@@ -69,6 +71,9 @@ def build_plan(g, data):
             if not stat.S_ISREG(info.st_mode):
                 skipped += 1
                 continue
+            if not data.include_extras and path.suffix.lower() not in MEDIA_SUFFIXES:
+                skipped += 1
+                continue
             local = path.relative_to(root).as_posix()
             cloud = '/'.join(dest + relative)
             safe_local(root, local)
@@ -90,12 +95,12 @@ def build_plan(g, data):
         raise ValueError('所选目录没有可处理的普通文件')
     rows.sort(key=lambda r: r['local'])
     # The revision detects changes between preview and submission, not an authorization token.
-    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, rows,
+    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, data.include_extras, rows,
                                           sorted(fingerprints)], ensure_ascii=False).encode()).hexdigest()
     return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
             'skipped': skipped, 'revision': revision, 'cloud_prefix': g.prefix,
             'mode': data.mode, 'upload_enabled': upload_enabled,
-            'note': '仅预览路径和逻辑文件大小；普通上传可创建目标子目录；仅秒传和核验要求目标目录已存在。未校验文件内容，未上传或删除。'}
+            'note': '仅预览路径和逻辑文件大小；自动迁移和仅秒传可创建目标子目录；仅核验要求文件已存在。默认仅媒体文件；蓝光原盘完整结构须勾选全部文件。未校验文件内容，未上传或删除。'}
 
 
 def mount_status(root):
