@@ -159,7 +159,9 @@ def restore(root,ident,*,writers_paused):
     from .gateway import safe_local,fingerprint,parts
     if not writers_paused or not ID.fullmatch(ident):raise CleanupBlocked('恢复须暂停相关写入并指定批次编号')
     root=safe_dir(root);folder=safe_local(root,'.nas115-isolation/'+ident)
-    safe_dir(folder)
+    for p in (folder.parent,folder):
+        safe_dir(p);st=p.stat()
+        if st.st_uid!=os.geteuid() or st.st_mode & 0o077:raise CleanupBlocked('隔离记录目录权限异常')
     path=folder/'manifest.json'
     if path.is_symlink():raise CleanupBlocked('隔离记录异常')
     plan=json.loads(path.read_text())

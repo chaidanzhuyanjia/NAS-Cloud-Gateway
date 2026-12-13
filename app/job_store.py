@@ -18,6 +18,9 @@ class JobStore:
             c.execute('create table if not exists jobs(id text primary key, local text, cloud text, mode text, state text, done integer, total integer, detail text, updated real)')
             c.execute('create index if not exists jobs_state_cloud on jobs(state,cloud)')
             c.execute('create index if not exists jobs_updated on jobs(updated,id)')
+            c.execute('create table if not exists jobs_archive as select * from jobs where 0')
+            c.execute('create unique index if not exists archive_id on jobs_archive(id)')
+            c.execute('create index if not exists archive_cloud on jobs_archive(cloud,updated,id)')
             c.execute('create table if not exists media_hash_cache(fp text primary key, sha1 text not null, updated real not null)')
             c.execute('create table if not exists preid_cache(fp text primary key, sha1 text not null, updated real not null)')
             c.execute('create table if not exists queue_control(id integer primary key check(id=1), paused integer not null)')
@@ -112,15 +115,26 @@ class JobStore:
             rows=c.execute("""select j.* from jobs j where j.state=?
                 and not exists(select 1 from jobs n where n.cloud=j.cloud
                  and (n.updated>j.updated or (n.updated=j.updated and n.id>j.id)))
+                and not exists(select 1 from jobs_archive n where n.cloud=j.cloud
+                 and (n.updated>j.updated or (n.updated=j.updated and n.id>j.id)))
                 order by j.updated,j.id limit ?""",(state,MAX_BATCH+1)).fetchall()
         if len(rows)>MAX_BATCH:raise ValueError('超过批量重试上限，请分批处理')
         return [dict(x) for x in rows]
 
     def clear_records(self,state):
-        if state!='cancelled':
-            raise ValueError('仅允许清除已取消记录；失败和核验证据须保留')
+        if state not in ('cancelled','blocked','interrupted','missed'):
+            raise ValueError('只能归档非活动且未核验的记录')
         with closing(self.db()) as c:
-            return c.execute("delete from jobs where state='cancelled'").rowcount
+            c.execute('begin immediate')
+            try:
+                # Preserve historical rows, journals and evidence; remove from the active list only.
+                c.execute('insert into jobs_archive select * from jobs where state=?',(state,))
+                n=c.execute('delete from jobs where state=?',(state,)).rowcount
+                c.commit()
+                return n
+            except BaseException:
+                c.rollback()
+                raise
 
     def active_count(self):
         with closing(self.db()) as c:

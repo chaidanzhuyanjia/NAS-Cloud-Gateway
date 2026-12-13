@@ -18,3 +18,5 @@
 .pickerEmpty small{display:block;margin:8px 0}.pickerEmpty button{margin-top:4px}
 @media(max-width:720px){.fileGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.fileTile{height:96px}.filePanel{padding:10px}.tileName{font-size:12px}.tileCheck{width:34px;height:34px;min-height:34px}.fileSwitch{margin-bottom:9px}}
 @media(min-width:480px) and (max-width:720px){.fileGrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+#batchCleanupResult{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;font:inherit;font-size:13px}

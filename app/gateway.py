@@ -306,6 +306,14 @@ def retry_state(req:Request,b:RetryBatch):
         jobs=[Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows]
         return {'ids':g.submit(jobs) if jobs else []}
 
+class ArchiveRequest(BaseModel):
+    state: str
+
+@app.post('/api/jobs/archive-state',dependencies=[Depends(auth),Depends(mutation)])
+def archive_state(req:Request,b:ArchiveRequest):
+    with req.app.state.config_lock:
+        return {'cleared':req.app.state.g.store.clear_records(b.state)}
+
 @app.post('/api/jobs/clear-cancelled',dependencies=[Depends(auth),Depends(mutation)])
 def clear_cancelled(req:Request):
     with req.app.state.config_lock:

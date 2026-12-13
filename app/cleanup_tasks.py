@@ -162,29 +162,6 @@ class CleanupTasks:
 
     def execute(self, ident, *, confirmed, playback_confirmed, writers_paused):
         raise CleanupBlocked('永久删除入口已退役；请使用批量隔离与人工清理')
-        # Historical implementation retained for compatibility review only.
-        if self.config.get('cleanup_enabled') is not True: raise CleanupBlocked('宿主机尚未启用生产清理')
-        with self.lock:
-            record=self.get(ident)
-            if record['state']!='ready': raise CleanupBlocked('清理计划不可重复执行，请重新预览')
-            if any(r['state'] in ('preparing','executing') for r in self.recent()): raise CleanupBlocked('已有清理任务正在运行')
-            record={**record,'state':'executing','detail':'执行实时检查；未开始删除','removed':[]}
-            self.write(record);self.worker.submit(self._execute,record);return record
-
-    def _execute(self, record):
-        try:
-            row=self.verified(record['job']); target=self.target(row['local']); g=self.context(); fp=tuple(record['fp'])
-            if row['local']!=record['local'] or row['cloud']!=record['cloud'] or row['sha1']!=record['sha1'] or json.loads(row['local_fp'])!=list(fp):
-                raise CleanupBlocked('迁移证据已变化')
-            def journal(path, removed):
-                record['removed']=list(removed);record['detail']='清理执行中';record['pending_path']=path
-                self.write(record)
-            result=execute_cleanup(self.roots.values(),target,fp,record['paths'],confirm=True,maintenance=True,
-                cloud_check=lambda:self.check_cloud(g,row,target,fp),playback_check=lambda:self.check_playback(g,row['cloud']),
-                qb_check=lambda _:self.check_qb(g,target),handles_check=self.handles_check,journal=journal)
-            self.write({**record,**result,'pending_path':None,'state':'complete' if result['complete'] else 'partial','detail':result['note'] if result['complete'] else result['error']})
-        except Exception:
-            self.write({**record,'state':'interrupted' if record.get('pending_path') or record.get('removed') else 'blocked','detail':'清理未完整完成；禁止自动重试，检查实际路径及删除记录'})
 
     def dispatch(self,message):
         if not isinstance(message,dict): raise CleanupBlocked('请求格式错误')

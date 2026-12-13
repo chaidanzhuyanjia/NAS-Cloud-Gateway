@@ -281,6 +281,7 @@ class NativeCloud:
             if not row or str(row.get('fc'))!='0' or str(row.get('aid','1'))!='1':
                 raise ValueError('无法确认目标文件夹')
             cid=str(row['fid'])
+        self.native.remember_path(segments,cid)
         return cid
     def preflight(self,path,size,mode):
         seg=self.relative(path)
@@ -289,10 +290,22 @@ class NativeCloud:
             d=self.get(path)
             if d.get('is_dir') or d.get('size')!=size:raise ValueError('云端大小不符或不是文件')
         else:
-            cid=self.ensure_parent(seg[:-1])
-            old=self.native.entries(cid).get(seg[-1])
-            if old and (str(old.get('fc'))!='1' or (str(old.get('fta'))=='1' and old.get('fs')!=size)):
-                raise ValueError('115同名对象类型或大小不同，禁止覆盖')
+            try:cid=self.native.parent(seg[:-1],cached=True)
+            except ValueError as exc:
+                if str(exc)!='115目标目录不存在，请先创建':raise
+                cid=self.ensure_parent(seg[:-1])
+            def conflict(row):
+                return row and (str(row.get('fc'))!='1' or (str(row.get('fta'))=='1' and row.get('fs')!=size))
+            try:old=self.native.entries(cid).get(seg[-1])
+            except ValueError:
+                self.native.invalidate_paths()
+                cid=self.ensure_parent(seg[:-1])
+                old=self.native.entries(cid).get(seg[-1])
+            if conflict(old):
+                # Cached directory may have moved; never block on a stale CID alone.
+                cid=self.ensure_parent(seg[:-1])
+                if conflict(self.native.entries(cid).get(seg[-1])):
+                    raise ValueError('115同名对象类型或大小不同，禁止覆盖')
         # Transfer/get still rechecks remote state; preflight is not evidence.
 
     def journal(self,path,fp,digest):

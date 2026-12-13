@@ -21,35 +21,32 @@ class CleanupTaskTests(unittest.TestCase):
         for p in (self.media,self.movies,self.strm):p.mkdir()
         self.p=self.media/'a.mkv';self.p.write_bytes(b'abcdef');self.q=self.movies/'alias.mkv';os.link(self.p,self.q)
         self.db=self.root/'jobs.db';s=JobStore(self.db);self.job=s.add('TV/a.mkv','TV/a.mkv','verify');s.claim(self.job);s.update(self.job,'verified',6,6,'ok')
-        cfg=settings.DEFAULTS.copy();cfg.update(OPENLIST_URL='http://openlist:5244',OPENLIST_TOKEN='fake',CLOUD_PREFIX='/115')
-        Evidence(self.db).record(self.job,'TV/a.mkv','/115/TV/a.mkv','http://openlist:5244',fingerprint(self.p),hashlib.sha1(b'abcdef').hexdigest())
+        cfg=settings.DEFAULTS.copy();cfg.update(PAN115_ACCESS_TOKEN='fake',PAN115_ROOT_CID='0',CLOUD_PREFIX='/115')
+        Evidence(self.db).record(self.job,'TV/a.mkv','/115/TV/a.mkv','115-native://123/0',fingerprint(self.p),hashlib.sha1(b'abcdef').hexdigest())
         self.cfg={'media_roots':{'TV':str(self.media),'movies':str(self.movies)},'strm_root':str(self.strm),'gateway_db':str(self.db),'qb_host_root':str(self.root),'services':cfg,'cleanup_enabled':True}
         self.tasks=CleanupTasks(self.cfg,self.root/'journal',handles_check=lambda fp:[])
-    def tearDown(self):self.tasks.worker.shutdown(wait=True);self.tmp.cleanup()
+        self.context_patch=patch.object(CleanupTasks,'context',return_value=type('Ctx',(),{'ol':type('Cloud',(),{'base':'115-native://123/0'})()})());self.context_patch.start()
+    def tearDown(self):self.tasks.worker.shutdown(wait=True);self.context_patch.stop();self.tmp.cleanup()
     def wait(self, ident):
         for _ in range(500):
             row=self.tasks.get(ident)
             if row['state'] not in ('preparing','executing'):return row
             time.sleep(.01)
         self.fail('task timeout')
-    def test_confirmed_workflow_and_journal(self):
-        r=self.wait(self.tasks.prepare(self.job)['id']);self.assertEqual(r['state'],'ready');self.assertEqual(set(r['paths']),{str(self.p),str(self.q)})
-        with self.assertRaises(CleanupBlocked):self.tasks.execute(r['id'],confirmed=True,playback_confirmed=False,writers_paused=True)
-        self.assertTrue(self.p.exists())
-        with patch.object(self.tasks,'check_cloud',return_value=True),patch.object(self.tasks,'check_playback',return_value=True),patch.object(self.tasks,'check_qb',return_value=True):
-            result=self.wait(self.tasks.execute(r['id'],confirmed=True,playback_confirmed=True,writers_paused=True)['id'])
-        self.assertEqual(result['state'],'complete');self.assertFalse(self.p.exists());self.assertFalse(self.q.exists());self.assertEqual(len(result['removed']),2)
-        with self.assertRaises(CleanupBlocked):self.tasks.execute(r['id'],confirmed=True,playback_confirmed=True,writers_paused=True)
-    def test_live_check_failure_no_deletion_and_restart(self):
-        r=self.wait(self.tasks.prepare(self.job)['id']);self.assertEqual(r['state'],'ready')
-        with patch.object(self.tasks,'check_cloud',return_value=False):
-            done=self.wait(self.tasks.execute(r['id'],confirmed=True,playback_confirmed=True,writers_paused=True)['id'])
-        self.assertEqual(done['state'],'blocked');self.assertTrue(self.p.exists());self.assertTrue(self.q.exists())
-        r=self.wait(self.tasks.prepare(self.job)['id']);self.tasks.write({**r,'state':'executing','pending_path':str(self.q)})
+    def test_retired_permanent_execution(self):
+        r=self.wait(self.tasks.prepare(self.job)['id'])
+        self.assertEqual(r['state'],'ready')
+        with self.assertRaisesRegex(CleanupBlocked,'退役'):
+            self.tasks.execute(r['id'],confirmed=True,playback_confirmed=True,writers_paused=True)
+        self.assertTrue(self.p.exists());self.assertTrue(self.q.exists())
+
+    def test_restart_does_not_remove_files(self):
+        r=self.wait(self.tasks.prepare(self.job)['id'])
+        self.tasks.write({**r,'state':'executing','pending_path':str(self.q)})
         restarted=CleanupTasks(self.cfg,self.root/'journal',handles_check=lambda fp:[])
         try:
-            self.assertEqual(restarted.get(r['id'])['state'],'interrupted');self.assertTrue(self.p.exists());self.assertTrue(self.q.exists())
-            row=next(x for x in restarted.recent() if x['id']==r['id']);self.assertEqual({x['state'] for x in row['observed_paths']},{'original_present'})
+            self.assertEqual(restarted.get(r['id'])['state'],'interrupted')
+            self.assertTrue(self.p.exists());self.assertTrue(self.q.exists())
         finally:restarted.worker.shutdown()
     def test_unknown_link_and_disabled_execution(self):
         os.link(self.p,self.root/'outside.mkv');r=self.wait(self.tasks.prepare(self.job)['id']);self.assertEqual(r['state'],'blocked');self.assertTrue(self.p.exists())
@@ -87,7 +84,7 @@ class CleanupTaskTests(unittest.TestCase):
             try:
                 def call(m):return call_agent(m,str(path))
                 r=self.wait(call({'action':'prepare','job':self.job})['id']);self.assertEqual(r['state'],'ready')
-                with patch.object(self.tasks,'check_cloud',return_value=True),patch.object(self.tasks,'check_playback',return_value=True),patch.object(self.tasks,'check_qb',return_value=True):
-                    r=self.wait(call({'action':'execute','id':r['id'],'confirmed':True,'playback_confirmed':True,'writers_paused':True})['id'])
-                self.assertEqual(r['state'],'complete');self.assertFalse(self.p.exists());self.assertEqual(call({'action':'status'})['records'][0]['state'],'complete')
+                with self.assertRaises(ValueError):
+                    call({'action':'execute','id':r['id'],'confirmed':True,'playback_confirmed':True,'writers_paused':True})
+                self.assertTrue(self.p.exists())
             finally:server.shutdown();t.join()

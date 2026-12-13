@@ -102,6 +102,11 @@ class Native115:
     def invalidate_paths(self):
         with self._parents_lock:self._parents.clear()
 
+    def remember_path(self,segments,cid):
+        with self._parents_lock:
+            if len(self._parents)>=2048:self._parents.clear()
+            self._parents[tuple(segments)]=(time.monotonic()+30,cid)
+
     def parent(self, segments, *, cached=False):
         # Browsing only: a cached CID is not authority to write or delete.
         key=tuple(segments)
@@ -114,9 +119,7 @@ class Native115:
             x=self.entries(cid).get(part)
             if not x or str(x.get('fc'))!='0': raise ValueError('115目标目录不存在，请先创建')
             cid=str(x['fid'])
-        with self._parents_lock:
-            if len(self._parents)>=2048:self._parents.clear()
-            self._parents[key]=(time.monotonic()+30,cid)
+        self.remember_path(key,cid)
         return cid
 
     def find(self, relative):

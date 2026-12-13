@@ -163,7 +163,7 @@ async function compactJobs(){
         if(offset>0&&!d.rows.length){jobOffset=Math.max(0,offset-50);return}
         queuePaused=d.paused===true;$('queuePause').textContent=queuePaused?'继续队列':'暂停队列';
         $('retryState').disabled=!['blocked','interrupted','cancelled','missed'].includes(filter);
-        $('clearCancelled').disabled=!d.counts.cancelled;
+        $('clearCancelled').disabled=!['blocked','interrupted','cancelled','missed'].includes(filter)||!d.counts[filter];
         $('jobSummary').textContent=Object.entries(d.counts).map(([k,v])=>(stages[k]||k)+' '+v).join(' · ')||'还没有迁移任务';
         $('jobPage').textContent='共 '+d.total+' 条 · 第 '+(Math.floor(offset/50)+1)+' 页';
         $('jobPrev').disabled=offset===0;$('jobNext').disabled=offset+50>=d.total;
@@ -212,7 +212,7 @@ function initMigration(){
     $('sourceDetails').ontoggle=renderSelection;$('selectionPrev').onclick=()=>{selectionPage--;renderSelection()};$('selectionNext').onclick=()=>{selectionPage++;renderSelection()};
     const post=(url,body={})=>api(url,{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(body)});
     $('queuePause').onclick=async()=>{try{await post('/api/jobs/queue',{paused:!queuePaused});notice(queuePaused?'队列已恢复':'暂停新任务；当前文件处理完后停止');await jobs()}catch(e){error(e)}};
-    $('clearCancelled').onclick=async()=>{if(!window.confirm('仅清除取消记录？不会删除文件及核验证据。'))return;try{const d=await post('/api/jobs/clear-cancelled');notice('已清除 '+d.cleared+' 条');jobOffset=0;await jobs()}catch(e){error(e)}};
+    $('clearCancelled').onclick=async()=>{const state=$('jobFilter').value;if(!['blocked','interrupted','cancelled','missed'].includes(state)||!window.confirm('归档当前筛选状态的记录？历史及续传记录保留，不删除文件。'))return;try{const d=await post('/api/jobs/archive-state',{state});notice('已归档 '+d.cleared+' 条');jobOffset=0;await jobs()}catch(e){error(e)}};
     $('retryState').onclick=async()=>{const state=$('jobFilter').value,mode=$('retryMode').value;if(!['blocked','interrupted','cancelled','missed'].includes(state))return;
         try{const cfg=await api('/api/settings');if(!cfg.cloud_identity)throw new Error('115账户未确认');if(!window.confirm('对所选状态的最新任务使用 '+$('retryMode').selectedOptions[0].textContent+'，当前账户 '+cfg.cloud_identity+'；是否继续？'))return;
         const d=await post('/api/jobs/retry-state',{state,mode,expected_prefix:cfg.values.CLOUD_PREFIX,expected_base:cfg.cloud_identity});notice('已提交 '+d.ids.length+' 条');await jobs()}catch(e){error(e)}};

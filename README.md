@@ -59,3 +59,17 @@ docker compose -f compose.yaml -f compose.media-recovery.yaml up -d --no-deps ga
 ```
 
 不自动删除隔离内容，不允许跨设备复制回退，不覆盖任何已存在路径。若中途失败，保留 manifest.json 和实际文件，按批次恢复；恢复时原目录必须仍存在。观察播放及种子情况后，通过 File Station 手工删除指定隔离批次的 files 子目录；保留 manifest 直到确认。隔离不释放磁盘空间，实际释放取决于硬链接、快照和共享数据块。
+
+### 部署前回归（无生产数据、无网络）
+
+在既有DSM部署目录拉取开发分支，保留 .env、data/ 及 compose.media-recovery.yaml。先构建，随后执行：
+
+```sh
+docker compose -f compose.yaml -f compose.media-recovery.yaml build gateway
+docker run --rm --network none --read-only --tmpfs /tmp \
+  -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD/tests:/app/tests:ro" nas-cloud-gateway-gateway \
+  python -m unittest discover -s tests -p test_audit_followup.py -v
+```
+
+另需回归 test_direct115.py、test_migration_efficiency.py、test_migration_plan.py、test_native115.py 及 test_cleanup_tasks.py（分别替换上面-p参数）。有失败不得上线，不将任何测试文件或授权上传GitHub。完成回归后使用原两个Compose文件重建gateway；不删除其他容器。
