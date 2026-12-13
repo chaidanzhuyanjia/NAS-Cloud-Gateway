@@ -23,3 +23,5 @@ Round 8 integrated Python regression: 44 existing unittest cases passed on recon
 Round 9: reconstructed matching backend baseline 47/47 PASS; integrated cleanup_review and upload reconciliation 51/51 PASS (upload test contains five scenarios). Updated backend/tests blob SHA verified before commit. Browser/current full UI/Docker/NAS NOT RUN. No deployment.
 
 Round 9 account/directory: integrated Python regression 54/54 PASS. New account and settings tests cover persisted credential replacement, UTF-8 decoding, and legacy settings migration/path validation. No browser/Docker/NAS test or deployment.
+
+Round 9 DSM/WebDAV: 58/58 integrated Python tests PASS. Offline test SPK created and archive/registration/checksum/icon dimensions verified. Read-only WebDAV auth, PROPFIND, Range, redirect, write rejection and traffic accounting tested with TestClient. Real DSM/client compatibility/browser/Docker NOT RUN.

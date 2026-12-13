@@ -33,7 +33,7 @@ class TrafficMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or scope.get('path') != '/download':
+        if scope['type'] != 'http' or not (scope.get('path') == '/download' or scope.get('path','').startswith('/dav/')):
             return await self.app(scope, receive, send)
         size = status = 0
         method = scope.get('method')

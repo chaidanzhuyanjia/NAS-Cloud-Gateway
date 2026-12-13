@@ -398,3 +398,6 @@ async def put_settings(req:Request):
 
 from .migration_plan import install as install_migration
 install_migration(app, auth, mutation)
+
+from .webdav import install as install_webdav
+install_webdav(app, auth)

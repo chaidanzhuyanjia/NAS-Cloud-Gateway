@@ -98,3 +98,8 @@ python tools/probe_route.py --gateway https://gateway.example.org \
 已存在同名普通文件时不上传，重新核对 SHA-1 和大小；上传响应异常时重新查询目标，不自动重传。普通 OpenList 上传仍可能完整传输文件，成功响应不等同115秒传。参考 https://doc.oplist.org/seeds/rapid-upload 。从已核验任务进入清理证据，联合预检可递归扫描 /media/STRM 并按明确配置的 STRM URL 前缀匹配完整云端路径（不按文件名猜测，不访问 STRM 内 URL，不支持未确认的 pickcode 格式），同时定位硬链接、检查 QB、估算同 inode 全部链接删除后的已分配块上限。保持只读，不报告实际释放空间。扫描上限/错误会明确显示。
 
 网页设置新增单账号登录凭证变更和 STRM 扫描目录选择。初次启动仍使用既有环境账号；改密后 data/account.json 中的 PBKDF2-SHA256 加盐哈希优先，旧密码立即失效，重启保留，不要求额外账号、固定密码长度或字符组合。原 .env 中历史凭证仍需安全保管，应用不会自动改写宿主机文件。STRM 目录可从已挂载目录中选取或填写其相对子目录，实际宿主机 bind mount 仍由部署层负责。公网应使用 HTTPS。
+
+## DSM 独立入口与只读 WebDAV
+
+离线构建工具 tools/build_dsm_shortcut.py 支持指定实际 HTTPS 网关地址和 SPK 版本。沿用已验证的 LocalMoviePilotShortcut 风格 dsmuidir 命名映射、SYNO.SDS 命名、systemd-unit 与启动脚本，只注册入口，不管理容器或数据；生成后仍需在 DSM 实机安装验收。群晖官方 App Config 允许绝对 URL（https://help.synology.com/developer-guide/integrate_dsm/config.html）。
+网关 /dav/ 提供 local 与 cloud 两个只读目录，支持 OPTIONS、PROPFIND Depth 0/1、GET/HEAD、本地 Range 和原云端跳转规则；WebDAV 下载纳入网关流量计量。使用现有账号。当前是受限的只读协议子集，不支持写入、锁定、无限递归；未完成各播放器或群晖原生套件实机适配。
