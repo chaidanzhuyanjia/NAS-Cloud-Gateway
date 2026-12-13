@@ -73,3 +73,5 @@ docker run --rm --network none --read-only --tmpfs /tmp \
 ```
 
 另需回归 test_direct115.py、test_migration_efficiency.py、test_migration_plan.py、test_native115.py 及 test_cleanup_tasks.py（分别替换上面-p参数）。有失败不得上线，不将任何测试文件或授权上传GitHub。完成回归后使用原两个Compose文件重建gateway；不删除其他容器。
+
+仅秒传未命中若返回明确的未完成上传对象，将保存对象身份（不上传内容）。同一任务切换为限速迁移可续传；仅秒传不会自动启动OSS。隔离目录为维护账户独占，若File Station无权限，须由管理员在SSH核对真实批次目录后手工处理，禁止清空整个Download。已部署的CD2、115挂载及授权均不变。

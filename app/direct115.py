@@ -319,10 +319,13 @@ class NativeCloud:
         old=self.native.entries(cid).get(name)
         if old is not None and native_matches(old,fp[2],digest):
             return '115已有文件，完整性核验'
-        if old is not None and (rapid_only or not record or str(old.get('fc'))!='1' or str(old.get('fta'))=='1' or old.get('pc')!=record.get('pick_code')):
+        if old is not None and (not record or str(old.get('fc'))!='1' or str(old.get('fta'))=='1' or old.get('pc')!=record.get('pick_code')):
             raise ValueError('115同名对象不同或未完成，禁止覆盖')
         if record:
-            if rapid_only:raise ValueError('已有分片上传记录，请使用自动迁移继续')
+            if rapid_only:
+                if record.get('phase')=='new' and record.get('rapid_miss') is True:
+                    raise RapidMiss('已有未命中记录；未传文件内容，明确选择限速迁移可继续')
+                raise ValueError('已有分片上传记录，请使用自动迁移继续')
             if record.get('phase') in ('completing','awaiting_verification'):
                 return '此前分片完成请求已发送，仅重新核验'
             if record.get('phase') not in ('new','parts') or not PICK.fullmatch(str(record.get('pick_code',''))):
@@ -334,7 +337,13 @@ class NativeCloud:
             info=self.native.initialize(cid,name,p,fp,digest)
             if info.get('status')==2:return '115原生秒传命中（未传文件内容）'
             if info.get('status')!=1:raise ValueError('115上传初始化状态未确认')
-            if rapid_only:raise RapidMiss('115秒传未命中，未传文件内容')
+            if rapid_only:
+                # init may create an unfinished cloud entry. Preserve its exact identity
+                # so a later, explicit upload can resume without replacing another file.
+                pc,bucket,obj=info.get('pick_code'),info.get('bucket'),info.get('object')
+                if journal and isinstance(pc,str) and PICK.fullmatch(pc) and isinstance(bucket,str) and bucket and isinstance(obj,str) and obj:
+                    journal.write(phase='new',rapid_miss=True,pick_code=pc,bucket=bucket,object=obj)
+                raise RapidMiss('115秒传未命中，未传文件内容')
         try:
             upload=OSSUpload(self.native,info,min(rate,PAYLOAD_CAP))
             if journal and not record:

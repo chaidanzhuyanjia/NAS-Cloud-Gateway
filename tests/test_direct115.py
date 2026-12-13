@@ -47,6 +47,24 @@ class Direct115Tests(unittest.TestCase):
                 upload.assert_not_called()
                 c.transfer('/115/a',p,fingerprint(p),hashlib.sha1(b'abc').hexdigest(),lambda n:None)
                 upload.return_value.upload.assert_called_once()
+    def test_rapid_miss_preserves_explicit_resume_identity(self):
+        from app.pan_tokens import Tokens
+        from app.native115 import RapidMiss
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'a';p.write_bytes(b'abc');fp=fingerprint(p);digest=hashlib.sha1(b'abc').hexdigest()
+            c=NativeCloud(self.config(),tokens=Tokens(Path(t)/'tokens.json'));c._uid='123'
+            c.native=Mock();c.native.cid='0';c.native.entries.return_value={}
+            info={'status':1,'pick_code':'a'*17,'bucket':'bucket','object':'obj'}
+            c.native.initialize.return_value=info
+            with patch('app.direct115.OSSUpload') as upload:
+                with self.assertRaises(RapidMiss):c.rapid_only('/115/a',p,fp,digest)
+                upload.assert_not_called()
+                self.assertEqual(c.journal('/115/a',fp,digest).data['phase'],'new')
+                c.native.entries.return_value={'a':{'fc':'1','fta':'0','pc':'a'*17}}
+                c.native.request.return_value={'data':info}
+                c.transfer('/115/a',p,fp,digest,lambda n:None)
+                upload.return_value.upload.assert_called_once()
+                self.assertEqual(c.native.initialize.call_count,1)
     def test_limiter_and_endpoint(self):
         import io
         delays=[];progress=[]
