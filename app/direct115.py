@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from .native115 import Native115, SHA, PICK, native_matches
+from .native115 import Native115, SHA, PICK, native_matches, RapidMiss
 from .settings import save
 
 PAYLOAD_CAP = 112 * 1024
@@ -23,10 +23,12 @@ def rate_bytes(rate):
 
 class LimitedReader:
     """Return exactly the requested section length, with no accumulated idle burst."""
-    def __init__(self, stream, size, rate, progress, sleep=None):
+    def __init__(self, stream, size, rate, progress, sleep=None, clock=None):
         self.stream, self.size, self.rate, self.progress = stream,size,rate,progress
         self.offset=0
         self.sleep=sleep or time.sleep
+        self.clock=clock or time.monotonic
+        self.last=self.clock()
     @property
     def len(self):
         return self.size
@@ -37,7 +39,9 @@ class LimitedReader:
         if n>1024*1024: raise ValueError('OSS读取块过大，暂停上传以保护限速')
         b=self.stream.read(n)
         if len(b)!=n:raise ValueError('本地文件已变化或读取不完整')
-        self.sleep(n/self.rate)
+        delay=max(0,n/self.rate-(self.clock()-self.last))
+        if delay:self.sleep(delay)
+        self.last=self.clock()
         self.offset+=n
         self.progress(self.offset)
         return b
@@ -242,8 +246,13 @@ class NativeCloud:
         return {'name':x['fn'],'is_dir':False,'size':size,'id':str(x['fid']),'pickcode':x.get('pc',''),
                 'hash_info':{'sha1':h.lower()} if str(x.get('fta'))=='1' and isinstance(h,str) and SHA.fullmatch(h) else {}}
     def listing(self,path,page=1):
-        cid=self.native.parent(self.relative(path))
-        total,rows=self.native.list_page(cid,(page-1)*100)
+        seg=self.relative(path)
+        cid=self.native.parent(seg,cached=True)
+        try:total,rows=self.native.list_page(cid,(page-1)*100)
+        except (ValueError,OSError):
+            self.native.invalidate_paths()
+            cid=self.native.parent(seg)
+            total,rows=self.native.list_page(cid,(page-1)*100)
         return {'total':total,'content':[self.row(x) for x in rows]}
     def get(self,path):
         seg=self.relative(path)
@@ -257,6 +266,7 @@ class NativeCloud:
         if not seg:raise ValueError('无法创建根目录')
         cid=self.native.parent(seg[:-1])
         if seg[-1] in self.native.entries(cid):raise ValueError('115同名对象已存在')
+        self.native.invalidate_paths()
         self.native.request('POST','/open/folder/add',data={'pid':cid,'file_name':seg[-1]})
         return {}
     def ensure_parent(self,segments):
@@ -264,6 +274,7 @@ class NativeCloud:
         for name in segments:
             rows=self.native.entries(cid)
             if name not in rows:
+                self.native.invalidate_paths()
                 self.native.request('POST','/open/folder/add',data={'pid':cid,'file_name':name})
                 rows=self.native.entries(cid)
             row=rows.get(name)
@@ -310,7 +321,7 @@ class NativeCloud:
             info=self.native.initialize(cid,name,p,fp,digest)
             if info.get('status')==2:return '115原生秒传命中（未传文件内容）'
             if info.get('status')!=1:raise ValueError('115上传初始化状态未确认')
-            if rapid_only:raise ValueError('115秒传未命中，未传文件内容')
+            if rapid_only:raise RapidMiss('115秒传未命中，未传文件内容')
         try:
             upload=OSSUpload(self.native,info,min(rate,PAYLOAD_CAP))
             if journal and not record:
@@ -319,7 +330,10 @@ class NativeCloud:
                 journal.write(phase='new',pick_code=pc,bucket=info['bucket'],object=info['object'])
             upload.upload(p,fp,progress,journal=journal)
         except ValueError:raise
-        except Exception:raise ValueError('OSS上传中断；源文件保留，请重新提交同一目标以续传或核验') from None
+        except Exception as exc:
+            from .gateway import log_safe_failure
+            log_safe_failure('oss',exc)
+            raise ValueError('OSS上传中断；源文件保留，请重新提交同一目标以续传或核验') from None
         if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
         return '115 OSS直连上传返回成功'
     def confirm(self,path,size,digest,attempts=4):

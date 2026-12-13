@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id); let source='local',path='',page=1,tab='files',generation=0; const names={files:'文件',jobs:'迁移任务',cleanup:'安全清理',status:'服务状态',settings:'迁移设置'};
-const stages={queued:'排队',hashing:'正在计算文件指纹',uploading:'迁移处理中',verifying:'云端核验',verified:'核验通过 · 待清理',blocked:'阻塞',interrupted:'已中断',cancelled:'已取消'};
+const stages={queued:'排队',hashing:'正在计算文件指纹',uploading:'迁移处理中',verifying:'云端核验',verified:'核验通过 · 待清理',blocked:'阻塞',interrupted:'已中断',cancelled:'已取消',missed:'秒传未命中 · 待处理'};
 function notice(s=''){$('notice').textContent=s}async function api(url,opt={}){const r=await fetch(url,opt);let d=await r.json();if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:'请求失败 '+r.status);return d}const query=(s,p)=>new URLSearchParams({source:s,path:p});function button(s,fn){const b=document.createElement('button');b.textContent=s;b.onclick=fn;return b}function cell(tr,s){const c=tr.insertCell();if(s instanceof Node)c.append(s);else c.textContent=String(s??'—');return c}function fmt(n){if(!Number.isFinite(n))return '—';return n>=1073741824?(n/1073741824).toFixed(2)+' GiB':n>=1048576?(n/1048576).toFixed(1)+' MiB':n+' B'}function error(e){notice(e.message)}
 async function files(){}
 let jobOffset=0,jobGeneration=0;

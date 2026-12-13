@@ -7,7 +7,7 @@ from .job_store import JobStore, MAX_BATCH
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
-from .native115 import run_rapid, client_from
+from .native115 import run_rapid, client_from, RapidMiss
 from .pan_tokens import Tokens
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
@@ -81,7 +81,33 @@ class Gateway:
         self.root=Path(root);
         if not parts(cloudprefix): raise ValueError('云端范围不能为空')
         self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock(); self.evidence=Evidence(store.path); self.pan_tokens=Tokens(Path(store.path).with_name('pan115-tokens.json'))
-        self.egress_check=None
+        self.egress_check=None; self.queue_condition=threading.Condition(); self.stopping=False
+        self.attach_hash_cache()
+    def attach_hash_cache(self):
+        native=getattr(self.ol,'native',None)
+        if native is not None:native.preid_for=self.cached_preid
+
+    def cached_preid(self,p,fp):
+        key=json.dumps([str(p),*fp],ensure_ascii=False)
+        digest=self.store.preid_lookup(key)
+        if not digest or not re.fullmatch('[0-9a-f]{40}',digest):
+            with p.open('rb') as f:digest=hashlib.sha1(f.read(128*1024)).hexdigest()
+            if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
+            self.store.preid_save(key,digest)
+        if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
+        return digest.upper()
+
+    def set_queue_paused(self,paused):
+        with self.queue_condition:
+            self.store.set_paused(paused)
+            self.queue_condition.notify_all()
+
+    def close(self):
+        with self.queue_condition:
+            self.stopping=True
+            self.queue_condition.notify_all()
+        self.pool.shutdown(wait=False,cancel_futures=True)
+
     def upload_enabled(self):
         return self.allow_upload and (self.egress_check is None or self.egress_check())
     def require_upload(self):
@@ -112,8 +138,10 @@ class Gateway:
         return digest
 
     def run(self,i,j):
-        if not self.store.claim(i):
-            return
+        with self.queue_condition:
+            while self.store.paused() and not self.stopping:
+                self.queue_condition.wait(timeout=1)
+            if self.stopping or not self.store.claim(i):return
         try:
             p=safe_local(self.root,j.local); fp=fingerprint(p); size=fp[2]; cp=cloudpath(self.prefix,j.cloud)
             last=[0.0]
@@ -150,6 +178,8 @@ class Gateway:
                 try:self.ol.finish(cp,fp,h)
                 except (OSError,ValueError):pass # verified data remains valid; stale journal is conservative
             self.store.update(i,'verified',size,size,outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件')
+        except RapidMiss:
+            self.store.update(i,'missed',detail='秒传未命中；未发送文件内容，可单独选择普通上传')
         except Exception as e:
             # Do not store upstream error strings that may contain private URLs/tokens.
             log_safe_failure('migration',e)
@@ -204,6 +234,7 @@ def configure_cloud(g,values):
     g.settings=values;g.ol=make_cloud(values,g.pan_tokens);g.prefix=values['CLOUD_PREFIX']
     g.allow_upload=flag('UPLOAD_ENABLED')
     g.egress_check=lambda:g.ol.ready()
+    g.attach_hash_cache()
     return g
 
 @asynccontextmanager
@@ -217,7 +248,7 @@ async def lifespan(app):
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_cloud(values),JobStore(db),False)
     configure_cloud(app.state.g,values)
     yield
-    app.state.g.pool.shutdown(wait=False,cancel_futures=True)
+    app.state.g.close()
 
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 def auth(req:Request):
@@ -232,9 +263,13 @@ async def headers(req,call_next):
 @app.exception_handler(ValueError)
 async def bad(req,e): return JSONResponse({'detail':str(e)},400)
 @app.exception_handler(httpx.HTTPError)
-async def upstream(req,e): return JSONResponse({'detail':'上游服务请求失败'},502)
+async def upstream(req,e):
+    log_safe_failure('http',e)
+    return JSONResponse({'detail':'上游服务请求失败，请查看容器日志'},502)
 @app.exception_handler(OSError)
-async def os_error(req,e): return JSONResponse({'detail':'文件或存储访问失败'},400)
+async def os_error(req,e):
+    log_safe_failure('filesystem',e)
+    return JSONResponse({'detail':'文件或存储访问失败，请查看容器日志'},400)
 @app.get('/health')
 def health(): return {'status':'ok'}
 @app.get('/',dependencies=[Depends(auth)])
@@ -263,7 +298,39 @@ def create(req:Request,b:Batch):
 def jobs(req:Request): return req.app.state.g.store.rows()
 @app.get('/api/jobs/page',dependencies=[Depends(auth)])
 def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
-    return req.app.state.g.store.page(limit,offset,state)
+    g=req.app.state.g
+    return {**g.store.page(limit,offset,state),'paused':g.store.paused()}
+
+class QueuePause(BaseModel):
+    paused: bool
+
+@app.post('/api/jobs/queue',dependencies=[Depends(auth),Depends(mutation)])
+def set_queue(req:Request,b:QueuePause):
+    with req.app.state.config_lock:
+        g=req.app.state.g;g.set_queue_paused(b.paused)
+        return {'paused':g.store.paused()}
+
+class RetryBatch(BaseModel):
+    state: str
+    mode: str
+    expected_prefix: str
+    expected_base: str
+
+@app.post('/api/jobs/retry-state',dependencies=[Depends(auth),Depends(mutation)],status_code=202)
+def retry_state(req:Request,b:RetryBatch):
+    with req.app.state.config_lock:
+        g=req.app.state.g
+        if b.expected_base!=g.ol.base or b.expected_prefix!=g.prefix:
+            raise HTTPException(409,'115账户或范围已变化，请重新确认')
+        if b.mode not in ('rapid','verify','upload','original'):raise ValueError('请选择明确的重试模式')
+        rows=g.store.retry_rows(b.state)
+        jobs=[Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows]
+        return {'ids':g.submit(jobs) if jobs else []}
+
+@app.post('/api/jobs/clear-cancelled',dependencies=[Depends(auth),Depends(mutation)])
+def clear_cancelled(req:Request):
+    with req.app.state.config_lock:
+        return {'cleared':req.app.state.g.store.clear_records('cancelled')}
 @app.post('/api/jobs/cancel-queued',dependencies=[Depends(auth),Depends(mutation)])
 def cancel_queued(req:Request):
     with req.app.state.config_lock:

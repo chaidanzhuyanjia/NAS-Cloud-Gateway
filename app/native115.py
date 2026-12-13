@@ -1,6 +1,8 @@
 """Native 115 Open Platform hash-only upload; never upload file content to OSS."""
 import hashlib
 import logging
+import threading
+import time
 import re
 from urllib.parse import urlsplit, parse_qsl
 import httpx
@@ -10,6 +12,10 @@ SHA = re.compile(r'[0-9a-fA-F]{40}')
 PICK = re.compile(r'[A-Za-z0-9]{17}')
 
 
+class RapidMiss(ValueError):
+    pass
+
+
 class Native115:
     def __init__(self, token, root_cid, transport=None, tokens=None, refresh=""):
         if not (token or (tokens and refresh)) or not re.fullmatch(r'[0-9]+', root_cid):
@@ -17,6 +23,7 @@ class Native115:
         self.token, self.cid, self.transport = token, root_cid, transport
         self.tokens, self.refresh = tokens, refresh
         self.bound_uid=None; self.checked_token=None
+        self.preid_for=None; self._parents={}; self._parents_lock=threading.RLock()
 
     def request(self, method, path, **kwargs):
         token = self.tokens.access(self.token,self.refresh,transport=self.transport) if self.tokens else self.token
@@ -92,12 +99,24 @@ class Native115:
             if not data: raise ValueError('115目录分页不完整')
         raise ValueError('115目录扫描超限')
 
-    def parent(self, segments):
+    def invalidate_paths(self):
+        with self._parents_lock:self._parents.clear()
+
+    def parent(self, segments, *, cached=False):
+        # Browsing only: a cached CID is not authority to write or delete.
+        key=tuple(segments)
+        if cached:
+            with self._parents_lock:
+                hit=self._parents.get(key)
+                if hit and hit[0]>time.monotonic():return hit[1]
         cid=self.cid
         for part in segments:
             x=self.entries(cid).get(part)
             if not x or str(x.get('fc'))!='0': raise ValueError('115目标目录不存在，请先创建')
             cid=str(x['fid'])
+        with self._parents_lock:
+            if len(self._parents)>=2048:self._parents.clear()
+            self._parents[key]=(time.monotonic()+30,cid)
         return cid
 
     def find(self, relative):
@@ -110,7 +129,7 @@ class Native115:
         from .gateway import fingerprint
         if fingerprint(p)!=fp or fp[2]<=0 or not SHA.fullmatch(digest): raise ValueError('本地文件状态或哈希异常')
         with p.open('rb') as f:
-            pre=hashlib.sha1(f.read(128*1024)).hexdigest().upper()
+            pre=self.preid_for(p,fp) if self.preid_for else hashlib.sha1(f.read(128*1024)).hexdigest().upper()
             form={'file_name':name,'file_size':str(fp[2]),'target':'U_1_'+cid,'fileid':digest.upper(),'preid':pre}
             def init():
                 if fingerprint(p)!=fp: raise ValueError('本地文件已变化')

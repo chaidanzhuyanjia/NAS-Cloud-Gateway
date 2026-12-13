@@ -153,7 +153,7 @@ async function pickerFiles(){
     }catch(e){if(n===pickerSequence&&tab==='files'){$('page').textContent='读取失败';$('entries').replaceChildren();$('entries').append(node('div','pickerEmpty','读取失败，请刷新重试'));error(e)}}
     finally{if(n===pickerSequence)$('entries').removeAttribute('aria-busy')}
 }
-let jobsLoading=false,lastJobSignature='';
+let jobsLoading=false,lastJobSignature='',queuePaused=false;
 async function compactJobs(){
     if(jobsLoading)return;jobsLoading=true;
     const filter=$('jobFilter').value,offset=jobOffset;
@@ -161,6 +161,9 @@ async function compactJobs(){
         const d=await api('/api/jobs/page?'+new URLSearchParams({limit:50,offset,state:filter}));
         if(tab!=='jobs'||filter!==$('jobFilter').value||offset!==jobOffset)return;
         if(offset>0&&!d.rows.length){jobOffset=Math.max(0,offset-50);return}
+        queuePaused=d.paused===true;$('queuePause').textContent=queuePaused?'继续队列':'暂停队列';
+        $('retryState').disabled=!['blocked','interrupted','cancelled','missed'].includes(filter);
+        $('clearCancelled').disabled=!d.counts.cancelled;
         $('jobSummary').textContent=Object.entries(d.counts).map(([k,v])=>(stages[k]||k)+' '+v).join(' · ')||'还没有迁移任务';
         $('jobPage').textContent='共 '+d.total+' 条 · 第 '+(Math.floor(offset/50)+1)+' 页';
         $('jobPrev').disabled=offset===0;$('jobNext').disabled=offset+50>=d.total;
@@ -177,8 +180,8 @@ async function compactJobs(){
             cell(tr,label);const a=cell(tr,stages[x.state]||x.state);a.className='jobActions';a.append(node('small','fileMeta',({upload:'自动迁移',rapid:'仅秒传',verify:'仅核验'})[x.mode]||x.mode));
             if(x.detail){const detail=node('details','pathDetail');detail.append(node('summary','', '结果详情'),node('div','',x.detail));a.append(detail)}
             if(x.state==='queued')a.append(button('取消排队',async()=>{try{await api('/api/jobs/'+encodeURIComponent(x.id)+'/cancel',{method:'POST',headers:{'X-Gateway-Action':'1'}});await jobs()}catch(e){error(e)}}));
-            if(['interrupted','blocked','cancelled'].includes(x.state)){
-                if(x.mode==='upload')a.append(button('继续迁移',()=>retryUpload(x).catch(error)));
+            if(['interrupted','blocked','cancelled','missed'].includes(x.state)){
+                if(x.mode==='upload'||x.state==='missed')a.append(button('继续迁移',()=>retryUpload(x).catch(error)));
                 a.append(button('重新核验',()=>reverify(x).catch(error)));
             }
             if(x.state==='verified')a.append(button('安全清理',()=>showEvidence(x).catch(error)));
@@ -207,6 +210,12 @@ function initMigration(){
     $('cancelTarget').onclick=()=>show('jobs');
     $('clearSources').onclick=()=>{migrationSources.clear();selectionChanged()};
     $('sourceDetails').ontoggle=renderSelection;$('selectionPrev').onclick=()=>{selectionPage--;renderSelection()};$('selectionNext').onclick=()=>{selectionPage++;renderSelection()};
+    const post=(url,body={})=>api(url,{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(body)});
+    $('queuePause').onclick=async()=>{try{await post('/api/jobs/queue',{paused:!queuePaused});notice(queuePaused?'队列已恢复':'暂停新任务；当前文件处理完后停止');await jobs()}catch(e){error(e)}};
+    $('clearCancelled').onclick=async()=>{if(!window.confirm('仅清除取消记录？不会删除文件及核验证据。'))return;try{const d=await post('/api/jobs/clear-cancelled');notice('已清除 '+d.cleared+' 条');jobOffset=0;await jobs()}catch(e){error(e)}};
+    $('retryState').onclick=async()=>{const state=$('jobFilter').value,mode=$('retryMode').value;if(!['blocked','interrupted','cancelled','missed'].includes(state))return;
+        try{const cfg=await api('/api/settings');if(!cfg.cloud_identity)throw new Error('115账户未确认');if(!window.confirm('对所选状态的最新任务使用 '+$('retryMode').selectedOptions[0].textContent+'，当前账户 '+cfg.cloud_identity+'；是否继续？'))return;
+        const d=await post('/api/jobs/retry-state',{state,mode,expected_prefix:cfg.values.CLOUD_PREFIX,expected_base:cfg.cloud_identity});notice('已提交 '+d.ids.length+' 条');await jobs()}catch(e){error(e)}};
     $('includeExtras').onchange=()=>{invalidateMigration();renderMigration()};
     $('cancelQueued').onclick=async()=>{if(!window.confirm('取消全部尚未开始的排队任务？当前运行任务不受影响。'))return;const b=$('cancelQueued');b.disabled=true;try{const d=await api('/api/jobs/cancel-queued',{method:'POST',headers:{'X-Gateway-Action':'1'}});notice('已取消 '+d.cancelled+' 条排队任务');await jobs()}catch(e){error(e)}finally{b.disabled=false}};
     $('planMode').onchange=()=>{modeChosen=true;invalidateMigration();renderModes();renderMigration()};

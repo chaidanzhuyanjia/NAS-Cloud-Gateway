@@ -19,6 +19,9 @@ class JobStore:
             c.execute('create index if not exists jobs_state_cloud on jobs(state,cloud)')
             c.execute('create index if not exists jobs_updated on jobs(updated,id)')
             c.execute('create table if not exists media_hash_cache(fp text primary key, sha1 text not null, updated real not null)')
+            c.execute('create table if not exists preid_cache(fp text primary key, sha1 text not null, updated real not null)')
+            c.execute('create table if not exists queue_control(id integer primary key check(id=1), paused integer not null)')
+            c.execute('insert or ignore into queue_control values(1,0)')
             # Never replay an upload automatically after uncertain shutdown.
             c.execute("update jobs set state='interrupted',detail='服务重启，请重新核验或预览后提交' where state in ('queued','hashing','uploading','verifying')")
 
@@ -79,6 +82,41 @@ class JobStore:
         with closing(self.db()) as c:
             c.execute('insert or replace into media_hash_cache values(?,?,?)',(key,digest,time.time()))
             c.execute('delete from media_hash_cache where fp in (select fp from media_hash_cache order by updated desc limit -1 offset 20000)')
+
+    def preid_lookup(self,key):
+        with closing(self.db()) as c:
+            row=c.execute('select sha1 from preid_cache where fp=?',(key,)).fetchone()
+            return row['sha1'] if row else None
+
+    def preid_save(self,key,digest):
+        with closing(self.db()) as c:
+            c.execute('insert or replace into preid_cache values(?,?,?)',(key,digest,time.time()))
+            c.execute('delete from preid_cache where fp in (select fp from preid_cache order by updated desc limit -1 offset 20000)')
+
+    def paused(self):
+        with closing(self.db()) as c:
+            return bool(c.execute('select paused from queue_control where id=1').fetchone()[0])
+
+    def set_paused(self,paused):
+        with closing(self.db()) as c:
+            c.execute('update queue_control set paused=? where id=1',(int(paused),))
+
+    def retry_rows(self,state):
+        if state not in ('blocked','interrupted','cancelled','missed'):raise ValueError('请选择可重试的状态')
+        with closing(self.db()) as c:
+            # Only the newest attempt per target, never replay a superseded result.
+            rows=c.execute("""select j.* from jobs j where j.state=?
+                and not exists(select 1 from jobs n where n.cloud=j.cloud
+                 and (n.updated>j.updated or (n.updated=j.updated and n.id>j.id)))
+                order by j.updated,j.id limit ?""",(state,MAX_BATCH+1)).fetchall()
+        if len(rows)>MAX_BATCH:raise ValueError('超过批量重试上限，请分批处理')
+        return [dict(x) for x in rows]
+
+    def clear_records(self,state):
+        if state!='cancelled':
+            raise ValueError('仅允许清除已取消记录；失败和核验证据须保留')
+        with closing(self.db()) as c:
+            return c.execute("delete from jobs where state='cancelled'").rowcount
 
     def active_count(self):
         with closing(self.db()) as c:

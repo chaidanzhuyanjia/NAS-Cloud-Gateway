@@ -50,7 +50,7 @@ class Direct115Tests(unittest.TestCase):
     def test_limiter_and_endpoint(self):
         import io
         delays=[];progress=[]
-        r=LimitedReader(io.BytesIO(b'abcdef'),6,3,progress.append,sleep=delays.append)
+        r=LimitedReader(io.BytesIO(b'abcdef'),6,3,progress.append,sleep=delays.append,clock=lambda:0)
         self.assertEqual(r.read(4),b'abcd');self.assertEqual(r.read(4),b'ef');self.assertEqual(r.read(),b'')
         self.assertEqual(progress,[4,6]);self.assertAlmostEqual(sum(delays),2)
         self.assertEqual(rate_bytes(1000000),112*1024)
