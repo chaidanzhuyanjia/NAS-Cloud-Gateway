@@ -23,8 +23,30 @@ from .migration_plan import MEDIA_SUFFIXES
 
 ID=re.compile(r'^[a-f0-9]{24}$')
 ROOTS=('movies','TV')
+MAX_BULK=5000
 
-def select_rows(db,ids):
+def verified_scope(db):
+    # Snapshot only the exact verified job IDs; no filesystem or cloud calls.
+    with closing(sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
+        rows=c.execute("select id from jobs where state='verified' order by id limit ?",(MAX_BULK+1,)).fetchall()
+    if len(rows)>MAX_BULK:raise CleanupBlocked('待释放任务超过5000项，请先处理部分任务')
+    ids=[x[0] for x in rows]
+    return ids,hashlib.sha256('\n'.join(ids).encode()).hexdigest()
+
+def cleanup_failure(exc):
+    # Only controlled messages and error categories; no upstream URLs/secrets.
+    from .native115 import DirectoryChanged
+    import httpx
+    if isinstance(exc,(CleanupBlocked,DirectoryChanged)):return str(exc)
+    if isinstance(exc,httpx.HTTPStatusError):return '上游服务HTTP '+str(exc.response.status_code)+'；检查QB或115连接'
+    if isinstance(exc,httpx.HTTPError):return 'QB或115网络连接失败；源文件保留'
+    if isinstance(exc,FileNotFoundError):return '任务关联的本地文件或目录不存在；源文件保留'
+    if isinstance(exc,PermissionError):return '本地目录或文件访问权限不足；源文件保留'
+    if isinstance(exc,ValueError) and str(exc) in ('115直链主机未授权','115文件提取码未确认','115下载文件身份未确认','115未返回直链','115目标文件不存在','115目标目录不存在，请先创建','选中任务缺少已核验证据','正在进行安全清理，请等待完成','不允许符号链接','路径越界'):
+        return str(exc)
+    return '清理检查失败（'+type(exc).__name__+'）；请查看清理容器日志'
+
+def select_rows(db,ids,*,allow_missing=False):
     if not ids or len(ids)>50 or len(set(ids))!=len(ids) or any(not ID.fullmatch(x) for x in ids):
         raise ValueError('每批1至50条独立的已核验任务')
     with closing(sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True)) as c:
@@ -34,8 +56,11 @@ def select_rows(db,ids):
             row=c.execute("""select j.id,j.local,j.cloud,e.local_fp,e.sha1,e.cloud_path,e.cloud_base
                 from jobs j join evidence e on j.id=e.job_id
                 where j.id=? and j.state='verified'""",(ident,)).fetchone()
-            if row is None:raise ValueError('选中任务缺少已核验证据')
-            rows.append(dict(row))
+            if row is None:
+                if not allow_missing:raise CleanupBlocked('选中任务缺少已核验证据')
+                old=c.execute('select local from jobs where id=?',(ident,)).fetchone()
+                rows.append({'id':ident,'local':old['local'] if old else '', 'missing_evidence':True})
+            else:rows.append(dict(row))
         return rows
 
 def check(g,row,roots,qb,*,full_hash=False):
@@ -70,11 +95,12 @@ def check(g,row,roots,qb,*,full_hash=False):
 def preview(g,ids,db,*,fresh=False,full_hash=False):
     from .qb_index import get
     from .gateway import log_safe_failure
-    rows=select_rows(db,ids);roots=[x for x in ROOTS if (g.root/x).is_dir()]
+    rows=select_rows(db,ids,allow_missing=True);roots=[x for x in ROOTS if (g.root/x).is_dir()]
     qb=get(g.settings,fresh=fresh)
     results=[];seen=set()
     for row in rows:
         try:
+            if row.get('missing_evidence'):raise CleanupBlocked('该任务缺少有效核验证据，请重新核验')
             item=check(g,row,roots,qb,full_hash=full_hash)
             inode=tuple(item['fp'][:2])
             if inode in seen:raise CleanupBlocked('同inode已有候选项，避免重复移动')
@@ -82,7 +108,7 @@ def preview(g,ids,db,*,fresh=False,full_hash=False):
         except CleanupBlocked as exc:results.append({'id':row['id'],'local':row['local'],'state':'blocked','detail':str(exc)})
         except Exception as exc:
             log_safe_failure('batch-cleanup',exc)
-            results.append({'id':row['id'],'local':row['local'],'state':'blocked','detail':'核验失败，查看日志'})
+            results.append({'id':row['id'],'local':row['local'],'state':'blocked','detail':cleanup_failure(exc)})
     return results
 
 def rename_no_replace(src,dst):
@@ -122,7 +148,9 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
     # The CLI must be run with gateway stopped and with no competing writers.
     results=preview(g,ids,db,fresh=True,full_hash=True)
     good=[x for x in results if x['state']=='candidate']
-    if not good or len(good)!=len(results):raise CleanupBlocked('存在未通过项；整批未移动，请缩小范围')
+    if not good or len(good)!=len(results):
+        reasons=list(dict.fromkeys(x.get('detail','未通过') for x in results if x['state']!='candidate'))[:3]
+        raise CleanupBlocked('未移动：'+'；'.join(reasons))
     root=safe_dir(g.root)
     if automated:
         from .isolation_release import check_ranges

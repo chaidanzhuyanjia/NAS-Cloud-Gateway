@@ -10,40 +10,45 @@ import httpx
 _cache={}
 _lock=threading.Lock()
 
+class QBIndexError(ValueError):
+    pass
+
 def build(config, transport=None):
     from .gateway import parts,safe_local
     base=config.get('QB_URL','').rstrip('/')
     prefix=PurePosixPath(config.get('QB_PATH_PREFIX',''))
     mount=config.get('QB_MOUNT_PREFIX','')
     if not all((base,prefix.is_absolute(),mount,config.get('QB_USERNAME'),config.get('QB_PASSWORD'))):
-        raise ValueError('qBittorrent 或路径映射未配置')
+        raise QBIndexError('qBittorrent 或路径映射未配置')
     index=set();ignored=0
     with httpx.Client(transport=transport,timeout=30,follow_redirects=False,trust_env=False) as c:
         r=c.post(base+'/api/v2/auth/login',data={'username':config['QB_USERNAME'],'password':config['QB_PASSWORD']},headers={'Referer':base+'/'})
         r.raise_for_status()
-        if r.text.strip()!='Ok.':raise ValueError('QB认证失败')
+        if r.text.strip()!='Ok.':raise QBIndexError('QB认证失败')
         r=c.get(base+'/api/v2/torrents/info');r.raise_for_status();rows=r.json()
-        if not isinstance(rows,list):raise ValueError('QB列表异常')
+        if not isinstance(rows,list):raise QBIndexError('QB列表异常')
         for t in rows:
             save=PurePosixPath(t['save_path']);content=PurePosixPath(t['content_path'])
             if not save.is_absolute() or not content.is_absolute() or '..' in save.parts or '..' in content.parts:
-                raise ValueError('QB路径异常')
+                raise QBIndexError('QB路径异常')
             # Both paths wholly outside the configured mapping. Isolation must additionally
             # locate every hardlink, so a hidden cross-directory alias cannot be discarded.
             if not any(x.is_relative_to(prefix) or prefix.is_relative_to(x) for x in (save,content)):
                 ignored+=1;continue
             r=c.get(base+'/api/v2/torrents/files',params={'hash':t['hash']});r.raise_for_status();files=r.json()
-            if not isinstance(files,list) or not files:raise ValueError('QB文件列表异常')
+            if not isinstance(files,list) or not files:raise QBIndexError('QB文件列表异常')
             for f in files:
                 rel=parts(f['name'])
-                if not rel or f['name'].startswith('/'):raise ValueError('QB相对路径异常')
+                if not rel or f['name'].startswith('/'):raise QBIndexError('QB相对路径异常')
                 raw=save.joinpath(*rel)
                 if not raw.is_relative_to(prefix):
-                    if content.is_relative_to(prefix):raise ValueError('QB文件映射不完整')
+                    if content.is_relative_to(prefix):raise QBIndexError('QB文件映射不完整')
                     continue
                 q=safe_local(mount,raw.relative_to(prefix).as_posix())
-                st=q.stat()
-                if not stat.S_ISREG(st.st_mode):raise ValueError('QB文件类型异常')
+                try:st=q.stat()
+                except FileNotFoundError:raise QBIndexError('QB任务关联文件不存在或映射不完整（含未完成下载），请核对下载路径') from None
+                except PermissionError:raise QBIndexError('QB任务文件读取权限不足') from None
+                if not stat.S_ISREG(st.st_mode):raise QBIndexError('QB文件类型异常')
                 index.add((st.st_dev,st.st_ino))
     return {'inodes':index,'ignored':ignored}
 
@@ -52,7 +57,14 @@ def get(config, *, fresh=False):
     with _lock:
         now=time.monotonic();hit=_cache.get(key)
         if not fresh and hit and hit[0]>now:return hit[1]
-        result=build(config)
+        from .host_cleanup import CleanupBlocked
+        from .gateway import log_safe_failure
+        try:result=build(config)
+        except QBIndexError as exc:raise CleanupBlocked(str(exc)) from None
+        except Exception as exc:
+            log_safe_failure('qb-index',exc)
+            reason=('HTTP '+str(exc.response.status_code)) if isinstance(exc,httpx.HTTPStatusError) else type(exc).__name__
+            raise CleanupBlocked('QB安全索引失败（'+reason+'），请检查认证、目录映射及任务路径') from None
         _cache.clear();_cache[key]=(time.monotonic()+300,result)
         return result
 

@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from .batch_cleanup import preview,move_batch,restore,context,safe_dir,ID
+from .batch_cleanup import preview,move_batch,restore,context,safe_dir,ID,verified_scope,MAX_BULK,cleanup_failure
 from .cleanup_tasks import durable_save
 from .host_cleanup import CleanupBlocked
 from .maintenance import maintenance_lock
@@ -74,6 +74,7 @@ class Service:
             rows=[json.loads(p.read_text()) for p in recent]
             for row in rows:
                 row.pop('request',None)
+                if row['action']=='bulk_release':row['rows']=row.get('rows',[])[-30:]
                 if 'rows' in row:row['rows']=[{k:v for k,v in x.items() if k in ('id','local','cloud','bytes','state','detail')} for x in row['rows']]
             batches=self.manifest_rows()
             states={x['id']:p['state'] for p in reversed(batches) for x in p['items']}
@@ -122,7 +123,7 @@ class Service:
                 results.append({'id':ident,'state':'released','detail':'自动释放完成；云端保留'})
             except Exception as exc:
                 log_safe_failure('automatic-release',exc)
-                detail=str(exc) if type(exc) is CleanupBlocked else '自动释放检查或操作失败'
+                detail=cleanup_failure(exc)
                 state='blocked'
                 try:
                     _,_,manifest=load_manifest(self.root,ident)
@@ -135,14 +136,67 @@ class Service:
                 results.append({'id':ident,'state':state,'detail':detail})
         return {'rows':results}
 
+    def check_bulk_item(self,operation,ident):
+        if self.active!=operation:raise CleanupBlocked('批量释放授权已失效')
+        with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
+            valid=c.execute("""select 1 from jobs j where j.id=? and j.state='verified'
+                and not exists(select 1 from jobs where state in ('queued','hashing','uploading','verifying'))
+                and not exists(select 1 from jobs other where other.local=j.local and other.id!=j.id
+                    and other.state in ('missed','blocked','interrupted'))""",(ident,)).fetchone()
+        if not valid:raise CleanupBlocked('任务状态变化或其他未完成任务仍需本地文件')
+
+    def bulk_release(self,g,row,m):
+        ids,digest=verified_scope(self.db)
+        if len(ids)!=m['scope_count'] or digest!=m['scope_digest']:raise CleanupBlocked('待释放清单已变化，请刷新并重新确认全部任务')
+        # Global guards before processing; do not repeatedly attempt every file
+        # when the same QB connection/mapping is unavailable.
+        from .qb_index import get
+        get(g.settings,fresh=True)
+        row.update(total=len(ids),processed=0,released=0,retained=0,reasons={},rows=[])
+        with self.lock:self.save(row)
+        for ident in ids:
+            with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
+                current=c.execute('select local from jobs where id=?',(ident,)).fetchone()
+            item={'id':ident,'local':current[0] if current else '', 'state':'blocked'}
+            stop=False
+            try:
+                authorize=lambda:self.check_bulk_item(row['id'],ident)
+                authorize()
+                move_batch(g,[ident],self.db,writers_paused=True,playback_confirmed=False,automated=True,batch_id=ident,authorization_check=authorize)
+                authorize()
+                release(g,ident,writers_paused=True,playback_confirmed=False,confirmed=True,automated=True,authorization_check=authorize)
+                item.update(state='released',detail='已释放；云端保留')
+            except Exception as exc:
+                from .gateway import log_safe_failure
+                log_safe_failure('bulk-release',exc)
+                item['detail']=cleanup_failure(exc)
+                try:
+                    _,_,manifest=load_manifest(self.root,ident)
+                    state=manifest.get('state')
+                    item['state']='released' if state=='released' else 'isolated' if state=='isolated' else 'cleanup_review'
+                    if item['state']=='isolated':item['detail']+='；文件仍在隔离区，可恢复'
+                    if item['state']=='cleanup_review':item['detail']+='；隔离状态需核对，停止后续删除';stop=True
+                except Exception:pass
+            row['rows'].append(item);row['processed']+=1
+            if item['state']=='released':row['released']+=1
+            else:
+                row['retained']+=1
+                reason=item['detail'];row['reasons'][reason]=row['reasons'].get(reason,0)+1
+            row['detail']=f"已处理 {row['processed']}/{row['total']}；已释放 {row['released']}；保留或待核对 {row['retained']}"
+            with self.lock:self.save(row)
+            if stop:raise CleanupBlocked(row['detail']+'；存在未确认隔离状态，未处理的文件保留')
+        return {'rows':row['rows']}
+
     def start(self,m):
         action=m.get('action');ident=m.get('id')
-        if action not in ('preview','isolate','restore','release','auto_release') or not isinstance(ident,str) or not ID.fullmatch(ident):raise ValueError('不支持的操作')
-        expected={'action','id','ids'} if action in ('preview','auto_release') else {'action','id','ids','writers_paused','playback_confirmed'} if action=='isolate' else {'action','id','batch','writers_paused'} if action=='restore' else {'action','id','batch','writers_paused','playback_confirmed','confirmed'}
+        if action not in ('preview','isolate','restore','release','auto_release','bulk_release') or not isinstance(ident,str) or not ID.fullmatch(ident):raise ValueError('不支持的操作')
+        expected={'action','id','scope_count','scope_digest','writers_paused','confirmed'} if action=='bulk_release' else {'action','id','ids'} if action in ('preview','auto_release') else {'action','id','ids','writers_paused','playback_confirmed'} if action=='isolate' else {'action','id','batch','writers_paused'} if action=='restore' else {'action','id','batch','writers_paused','playback_confirmed','confirmed'}
         if set(m)!=expected:raise ValueError('操作参数异常')
         if action in ('preview','isolate','auto_release'):
             ids=m['ids']
             if not isinstance(ids,list) or not 1<=len(ids)<=50 or any(not isinstance(x,str) or not ID.fullmatch(x) for x in ids) or len(set(ids))!=len(ids):raise ValueError('请选择1至50个任务')
+        elif action=='bulk_release':
+            if type(m['scope_count']) is not int or not 1<=m['scope_count']<=MAX_BULK or not isinstance(m['scope_digest'],str) or len(m['scope_digest'])!=64 or any(x not in '0123456789abcdef' for x in m['scope_digest']) or m['confirmed'] is not True:raise ValueError('须确认完整待释放清单与永久删除')
         elif not isinstance(m['batch'],str) or not ID.fullmatch(m['batch']):raise ValueError('隔离批次编号异常')
         if action not in ('preview','auto_release') and m.get('writers_paused') is not True:raise ValueError('请确认相关写入已暂停')
         if action in ('isolate','release') and m.get('playback_confirmed') is not True:raise ValueError('请确认云端影片可以播放')
@@ -165,16 +219,17 @@ class Service:
                 if action=='restore':result=restore(self.root,m['batch'],writers_paused=True)
                 else:
                     g=context(self.root,self.db)
-                    if action=='auto_release':result=self.automatic(g,m)
+                    if action=='bulk_release':result=self.bulk_release(g,row,m)
+                    elif action=='auto_release':result=self.automatic(g,m)
                     elif action=='preview':result={'rows':preview(g,m['ids'],self.db,fresh=True)}
                     elif action=='isolate':result=move_batch(g,m['ids'],self.db,writers_paused=True,playback_confirmed=True,batch_id=row['id'])
                     else:result=release(g,m['batch'],writers_paused=True,playback_confirmed=True,confirmed=True)
-                if action in ('preview','auto_release'):row['rows']=result['rows']
+                if action in ('preview','auto_release','bulk_release'):row['rows']=result['rows']
                 else:row['batch']=result['id']
-                row.update(state='complete',detail='检查完成' if action=='preview' else '操作已完成')
+                row.update(state='complete',detail=row['detail'] if action=='bulk_release' else '检查完成' if action=='preview' else '操作已完成')
         except Exception as exc:
             log_safe_failure('web-cleanup',exc)
-            row.update(state='blocked',detail=str(exc) if type(exc) is CleanupBlocked else '操作未完成；请查看连接及隔离记录，不自动重试')
+            row.update(state='blocked',detail=cleanup_failure(exc)+'；不自动重试')
         finally:
             with self.lock:self.save(row);self.active=None
 

@@ -18,9 +18,11 @@ def call(message):
     return d['result']
 
 class Action(BaseModel):
-    action: Literal['preview','isolate','restore','release']
+    action: Literal['preview','isolate','restore','release','bulk_release']
     ids: list[str] = Field(default_factory=list,max_length=50)
     batch: str = ''
+    scope_count: int = Field(default=0,strict=True,ge=0,le=5000)
+    scope_digest: str = Field(default='',max_length=64)
     writers_paused: StrictBool = False
     playback_confirmed: StrictBool = False
     confirmed: StrictBool = False
@@ -37,10 +39,18 @@ def install(app,auth,mutation):
                 req.app.state.g.store.reconcile_cleanup(result.get('job_states',{}))
             return result
         except (OSError,ValueError):return {'available':False,'busy':False,'operations':[],'batches':[],'batch_count':0,'job_states':{}}
+    @router.get('/bulk-plan')
+    def bulk_plan(req:Request):
+        from .batch_cleanup import verified_scope
+        ids,digest=verified_scope(req.app.state.g.store.path)
+        return {'count':len(ids),'digest':digest}
     @router.post('',dependencies=[Depends(mutation)],status_code=202)
     def start(req:Request,data:Action):
         m={'action':data.action,'id':data.request_id}
-        if data.action in ('preview','isolate'):m['ids']=data.ids
+        if data.action=='bulk_release':
+            if not (data.confirmed and data.writers_paused and data.scope_count and len(data.scope_digest)==64):raise HTTPException(400,'须明确确认全部待释放任务及暂停写入')
+            m.update(scope_count=data.scope_count,scope_digest=data.scope_digest,confirmed=True,writers_paused=True)
+        elif data.action in ('preview','isolate'):m['ids']=data.ids
         else:m['batch']=data.batch
         if data.action!='preview':m['writers_paused']=data.writers_paused
         if data.action in ('isolate','release'):m['playback_confirmed']=data.playback_confirmed

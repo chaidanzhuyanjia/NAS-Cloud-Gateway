@@ -35,6 +35,60 @@ class WorkbenchTests(unittest.TestCase):
             s.reconcile_cleanup({})
             self.assertEqual(s.page()['rows'],before)
 
+    def test_bulk_scope_covers_all_pages_and_rejects_changed_scope(self):
+        from app.batch_cleanup import verified_scope
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db')
+            ids=s.add_many([(str(i),str(i),'rapid') for i in range(187)])
+            for ident in ids:
+                s.claim(ident);s.update(ident,'verified')
+            all_ids,digest=verified_scope(root/'db')
+            self.assertEqual(set(ids),set(all_ids))
+            self.assertEqual(len(all_ids),187)
+            svc=Service(root,root/'db',control)
+            try:
+                with self.assertRaises(ValueError):svc.start({'action':'bulk_release','id':'a'*24,'scope_count':187,'scope_digest':digest,'writers_paused':True,'confirmed':False})
+                s.update(ids[0],'blocked')
+                with patch('app.qb_index.get') as qb,patch('app.web_cleanup_agent.move_batch') as move:
+                    with self.assertRaises(CleanupBlocked):svc.bulk_release(None,{'id':'a'*24},{'scope_count':187,'scope_digest':digest})
+                    qb.assert_not_called();move.assert_not_called()
+            finally:svc.pool.shutdown()
+
+    def test_bulk_checks_each_file_and_keeps_failed(self):
+        from app.batch_cleanup import verified_scope
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db');ids=s.add_many([('a','a','rapid'),('b','b','verify')])
+            for ident in ids:s.claim(ident);s.update(ident,'verified')
+            ordered,digest=verified_scope(root/'db')
+            svc=Service(root,root/'db',control);op='a'*24;svc.active=op
+            row={'id':op,'action':'bulk_release','state':'running'}
+            try:
+                with patch('app.qb_index.get'),patch('app.web_cleanup_agent.move_batch',side_effect=[CleanupBlocked('QB仍引用该inode'),{}]),patch('app.web_cleanup_agent.release') as release_file:
+                    result=svc.bulk_release(SimpleNamespace(settings={}),row,{'scope_count':2,'scope_digest':digest})
+                self.assertEqual([x['state'] for x in result['rows']],['blocked','released'])
+                self.assertEqual(row['processed'],2);self.assertEqual(row['retained'],1);self.assertEqual(row['released'],1)
+                self.assertEqual(svc.read(op)['reasons'],{'QB仍引用该inode':1})
+                release_file.assert_called_once()
+                self.assertEqual(release_file.call_args.args[1],ordered[1])
+            finally:svc.pool.shutdown()
+
+    def test_precheck_reports_missing_evidence_and_qb_error(self):
+        from app.batch_cleanup import preview
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);s=JobStore(root/'db')
+            ident=s.add('a','a','rapid');s.claim(ident);s.update(ident,'verified')
+            import sqlite3
+            from app.evidence import Evidence
+            Evidence(root/'db')
+            g=SimpleNamespace(root=root,settings={})
+            with patch('app.qb_index.get',return_value={'inodes':set()}):
+                result=preview(g,[ident],root/'db')
+                self.assertIn('缺少有效核验证据',result[0]['detail'])
+            with patch('app.qb_index.get',side_effect=CleanupBlocked('QB认证失败')):
+                with self.assertRaisesRegex(CleanupBlocked,'QB认证失败'):preview(g,[ident],root/'db')
+
     def test_selected_retry_is_not_automatic_upload(self):
         with tempfile.TemporaryDirectory() as t:
             s=JobStore(Path(t)/'jobs.db')
