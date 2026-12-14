@@ -232,16 +232,24 @@ class JobStore:
             return rows
 
     def reconcile_cleanup(self,states):
+        if not states:return
+        # One transaction rather than a separate SQLite journal commit for
+        # every manifest entry on each status request.
         with closing(self.db()) as c:
-            for ident,state in states.items():
-                if state=='released':
-                    c.execute("update jobs set state='released',detail='已确认释放隔离文件',updated=? where id=? and state in ('verified','isolated','cleanup_review')",(time.time(),ident))
-                elif state=='isolated':
-                    c.execute("update jobs set state='isolated',detail='已隔离，尚未释放空间',updated=? where id=? and state in ('verified','cleanup_review')",(time.time(),ident))
-                elif state=='restored':
-                    c.execute("update jobs set state='blocked',detail='已恢复到原目录，请重新核验',updated=? where id=? and state in ('isolated','cleanup_review','verified')",(time.time(),ident))
-                else:
-                    c.execute("update jobs set state='cleanup_review',detail='清理状态需核对；请在隔离区处理',updated=? where id=? and state in ('verified','isolated')",(time.time(),ident))
+            c.execute('begin immediate')
+            try:
+                for ident,state in states.items():
+                    if state=='released':
+                        c.execute("update jobs set state='released',detail='已确认释放隔离文件',updated=? where id=? and state in ('verified','isolated','cleanup_review')",(time.time(),ident))
+                    elif state=='isolated':
+                        c.execute("update jobs set state='isolated',detail='已隔离，尚未释放空间',updated=? where id=? and state in ('verified','cleanup_review')",(time.time(),ident))
+                    elif state=='restored':
+                        c.execute("update jobs set state='blocked',detail='已恢复到原目录，请重新核验',updated=? where id=? and state in ('isolated','cleanup_review','verified')",(time.time(),ident))
+                    else:
+                        c.execute("update jobs set state='cleanup_review',detail='清理状态需核对；请在隔离区处理',updated=? where id=? and state in ('verified','isolated')",(time.time(),ident))
+                c.commit()
+            except BaseException:
+                c.rollback();raise
 
     def remove_records(self, *, ids=None, group=None):
         # UI deletion hides records, not media or upload checkpoints. A tombstone

@@ -21,6 +21,20 @@ class WorkbenchTests(unittest.TestCase):
             self.assertEqual(s.page(state='verified')['total'],0)
             s.reconcile_cleanup({a:'released'})
             self.assertEqual(s.page(state='history')['rows'][0]['state'],'released')
+    def test_reconcile_multiple_manifests_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as t:
+            s=JobStore(Path(t)/'jobs.db')
+            a,b=s.add_many([('a','a','rapid'),('b','b','rapid')])
+            for ident in (a,b):
+                s.claim(ident);s.update(ident,'verified')
+            s.reconcile_cleanup({a:'released',b:'isolated'})
+            before=s.page()['rows']
+            self.assertEqual(s.page()['counts'],{'released':1,'isolated':1})
+            s.reconcile_cleanup({a:'released',b:'isolated'})
+            self.assertEqual(s.page()['rows'],before)
+            s.reconcile_cleanup({})
+            self.assertEqual(s.page()['rows'],before)
+
     def test_selected_retry_is_not_automatic_upload(self):
         with tempfile.TemporaryDirectory() as t:
             s=JobStore(Path(t)/'jobs.db')
