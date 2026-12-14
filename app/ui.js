@@ -65,7 +65,7 @@ $('submitPlan').onclick=async()=>{if(!plan||migrationBusy)return;const data=plan
 function confirmAction(titleText,message,checks=[],danger=false){if($('confirmDialog').open)return Promise.resolve(false);return new Promise(resolve=>{const dialog=$('confirmDialog'),el=$('confirmItems');$('confirmTitle').textContent=titleText;$('confirmMessage').textContent=message;el.replaceChildren();const fields=checks.map(t=>{const l=N('label','check'),c=N('input');c.type='checkbox';l.append(c,N('span','',t));el.append(l);return c});const ok=$('confirmOk');ok.className=danger?'danger':'primary';ok.textContent=danger?'确认永久释放':'确认';const sync=()=>ok.disabled=!fields.every(c=>c.checked);fields.forEach(c=>c.onchange=sync);sync();let result=false;ok.onclick=()=>{if(!ok.disabled){result=true;dialog.close()}};$('confirmCancel').onclick=()=>dialog.close();dialog.onclose=()=>{dialog.onclose=null;resolve(result)};dialog.showModal()})}
 function setGroup(g){if(taskBusy)return;group=g;jobOffset=spaceOffset=0;selected.clear();jobRows=[];$('taskSearch').value='';taskSignature='';spaceSignature='';$('taskTitle').textContent=categories.find(x=>x[0]===g)[1];$('taskRows').replaceChildren(N('div','empty','正在读取…'));$('taskActions').hidden=true;$('spacePanel').hidden=true;loadTasks().catch(fail)}
 function drawCategories(counts){const sum=k=>k.reduce((a,x)=>a+(counts[x]||0),0);const nums={working:sum(['queued','hashing','uploading','verifying']),missed:counts.missed||0,verified:counts.verified||0,isolation:sum(['isolated','cleanup_review']),failed:sum(['blocked','interrupted']),history:sum(['released','cancelled'])};const el=$('taskCategories');el.replaceChildren();for(const [k,label] of categories){const b=B('',()=>setGroup(k),'category'+(k===group?' active':''));b.setAttribute('aria-pressed',String(k===group));b.append(N('strong','',String(nums[k])),N('span','',label));el.append(b)}}
-function updateSelection(){const list=shownJobs(jobRows).filter(x=>eligible(x));$('selectPage').checked=!!list.length&&list.every(x=>selected.has(x.id));$('taskSelected').textContent='已选 '+selected.size+' 项';$('taskPrimary').disabled=!selected.size||taskBusy||group==='verified'&&(!space?.available||space?.busy);$('selectPage').disabled=taskBusy||!list.length;$('retryRapid').disabled=!selected.size||taskBusy;$('retryRapid').hidden=group==='history'||group==='failed';$('retryVerify').disabled=!selected.size||taskBusy;$('archiveState').disabled=taskBusy;$('retryUpload').disabled=!selected.size||taskBusy;$('retryUpload').hidden=group==='history';$('deleteQuick').disabled=!selected.size||taskBusy}
+function updateSelection(){const list=shownJobs(jobRows).filter(x=>eligible(x));$('selectPage').checked=!!list.length&&list.every(x=>selected.has(x.id));$('taskSelected').textContent='已选 '+selected.size+' 项';$('taskPrimary').disabled=!selected.size||taskBusy||group==='verified'&&(!space?.available||space?.busy);$('selectPage').disabled=taskBusy||!list.length;$('retryRapid').disabled=!selected.size||taskBusy;$('retryRapid').hidden=group==='history'||group==='failed';$('retryVerify').disabled=!selected.size||taskBusy;$('archiveState').disabled=taskBusy;$('retryUpload').disabled=!selected.size||taskBusy;$('retryUpload').hidden=group==='history';$('retryRelease').hidden=!['missed','failed'].includes(group);$('retryRelease').disabled=!selected.size||taskBusy;$('deleteQuick').disabled=!selected.size||taskBusy}
 function shownJobs(rows){const term=$('taskSearch').value.trim().toLocaleLowerCase();return rows.filter(x=>!term||(x.local+' '+x.cloud+' '+x.detail).toLocaleLowerCase().includes(term))}
 function eligible(x){return ['verified','missed','blocked','interrupted','cancelled'].includes(x.state)&&['verified','missed','failed','history'].includes(group)}
 function toggleTask(x){if(selected.has(x.id))selected.delete(x.id);else if(selected.size<50)selected.add(x.id);else{notice('每次最多处理50项',true);return}updateSelection()}
@@ -76,8 +76,8 @@ function taskDetail(x){
  body.append(N('p','muted',stage[x.state]||x.state),N('p','pathText',x.local+'\n→ '+x.cloud),N('p','',x.detail||'暂无详细信息'));
  const run=fn=>()=>{$('taskDetail').close();fn()};
  if(x.state==='queued')acts.append(B('取消排队',run(()=>action(async()=>{await api('/api/jobs/'+x.id+'/cancel','POST');notice('已取消')}))));
- if(x.state==='missed')acts.append(B('上传',run(()=>retry([x.id],'upload')),'primary'));
- if(['blocked','interrupted'].includes(x.state))acts.append(B('重新秒传',run(()=>retry([x.id],'rapid'))),B('自动迁移',run(()=>retry([x.id],'upload'))),B('仅核验',run(()=>retry([x.id],'verify'))));
+ if(x.state==='missed')acts.append(B('上传',run(()=>retry([x.id],'upload')),'primary'),B('上传并释放空间',run(()=>retry([x.id],'upload',true))));
+ if(['blocked','interrupted'].includes(x.state))acts.append(B('重新秒传',run(()=>retry([x.id],'rapid'))),B('自动迁移',run(()=>retry([x.id],'upload'))),B('迁移并释放空间',run(()=>retry([x.id],'upload',true))),B('仅核验',run(()=>retry([x.id],'verify'))));
  if(x.state==='verified')acts.append(B('检查清理',run(()=>startPreview([x.id])),'primary'));
  if(removable(x))acts.append(B('删除记录',run(()=>removeJobs({ids:[x.id]})),'deleteText'));
  $('taskDetail').showModal();
@@ -104,7 +104,12 @@ $('jobPrev').onclick=()=>{$('taskSearch').value='';jobOffset=Math.max(0,jobOffse
 $('cancelAutoRelease').onclick=async()=>{if(await confirmAction('取消待执行释放','已提交清理的文件可能正在释放；仅取消尚未提交的自动释放任务。'))action(async()=>{const d=await api('/api/jobs/cancel-auto-release','POST');notice('已取消 '+d.cancelled+' 项待执行释放')})};
 $('queuePause').onclick=()=>action(async()=>{const paused=$('queuePause').dataset.paused!=='true';await api('/api/jobs/queue','POST',{paused});notice(paused?'当前文件结束后暂停':'队列已恢复')});
 $('cancelQueued').onclick=async()=>{if(await confirmAction('取消排队','当前运行的文件不会被强制中断。'))action(async()=>{const d=await api('/api/jobs/cancel-queued','POST');notice('已取消 '+d.cancelled+' 条')})};
-async function retry(ids,kind){if(!ids.length||taskBusy)return;const labels={upload:'上传',rapid:'重新秒传',verify:'重新核验',original:'按原方式重试（原上传任务可能上传文件）'};if(!await confirmAction(labels[kind],'将对选中的 '+ids.length+' 个文件执行'+labels[kind]+'，不会删除本地文件。'))return;action(async()=>{const c=kind==='upload'?await ensureUpload():await readConfig();if(!c)return;const d=await api('/api/jobs/retry-selected','POST',{ids,mode:kind,expected_base:c.cloud_identity,expected_prefix:c.values.CLOUD_PREFIX});selected.clear();notice('已提交 '+d.ids.length+' 条任务')})}
+async function retry(ids,kind,auto=false){if(!ids.length||taskBusy)return;const labels={upload:'上传',rapid:'重新秒传',verify:'重新核验',original:'按原方式重试（原上传任务可能上传文件）'};
+ if(auto){
+  if(!await confirmAction('迁移并自动释放空间','本次选中的 '+ids.length+' 个文件将重新迁移；队列结束后，通过全部检查的影片自动永久释放本地空间，硬链接和做种文件留待人工处理。',['确认本次自动永久删除通过安全检查的本地影片','已暂停相关下载、整理及写入，并保持暂停直至结束'],true))return;
+ }else if(!await confirmAction(labels[kind],'将对选中的 '+ids.length+' 个文件执行'+labels[kind]+'，不会删除本地文件。'))return;
+ action(async()=>{const c=kind==='upload'?await ensureUpload():await readConfig();if(!c)return;const d=await api('/api/jobs/retry-selected','POST',{ids,mode:kind,expected_base:c.cloud_identity,expected_prefix:c.values.CLOUD_PREFIX,auto_release:auto,release_confirmed:auto,writers_paused:auto});selected.clear();notice('已提交 '+d.ids.length+' 条任务'+(auto?'，含自动释放授权':''))})
+}
 $('taskPrimary').onclick=()=>{const ids=[...selected];if(group==='verified')startPreview(ids);else retry(ids,group==='missed'?'upload':group==='failed'?'rapid':'verify')};
 $('retryRapid').onclick=()=>retry([...selected],'rapid');$('retryVerify').onclick=()=>retry([...selected],'verify');
 async function removeJobs(payload){
@@ -113,7 +118,7 @@ async function removeJobs(payload){
  if(!await confirmAction('删除任务记录',message+' 不删除群晖或115文件；续传与核验证据保留。'))return;
  action(async()=>{const d=await api('/api/jobs/remove-records','POST',payload);selected.clear();jobOffset=0;notice('已删除 '+d.removed+' 条任务记录')});
 }
-$('deleteQuick').onclick=()=>removeJobs({ids:[...selected]});$('retryUpload').onclick=()=>retry([...selected],'upload');
+$('deleteQuick').onclick=()=>removeJobs({ids:[...selected]});$('retryUpload').onclick=()=>retry([...selected],'upload');$('retryRelease').onclick=()=>retry([...selected],'upload',true);
 $('archiveState').onclick=()=>removeJobs({group});
 const cleanLabels={auto_release:'自动释放空间',preview:'安全预检',isolate:'移动到隔离区',restore:'恢复原位置',release:'永久释放空间'};
 const batchLabels={isolated:'已隔离，可恢复',interrupted:'隔离中断，请恢复',moving:'隔离中断，请恢复',restoring:'恢复中断，可继续',restored:'已恢复',released:'已释放',releasing:'释放中断，需核对',release_interrupted:'部分释放，需核对',unknown:'状态不明'};

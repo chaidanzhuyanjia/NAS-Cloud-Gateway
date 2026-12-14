@@ -34,15 +34,18 @@ def check_ranges(g,item,remote,dest,size):
                     if len(received)>len(expected):raise CleanupBlocked('云端读取范围异常')
                 if received!=expected:raise CleanupBlocked('云端数据与本地不一致')
 
-def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=False):
+def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=False,authorization_check=None):
     from .gateway import safe_local,parts,fingerprint,remote_sha1,sha1_file,cloudpath
     from .cleanup_review import associate
     from .qb_index import get
+    if automated and not callable(authorization_check):raise CleanupBlocked('自动释放必须有实时授权检查')
+    if automated:authorization_check()
     if not (writers_paused and (playback_confirmed or automated) and confirmed):raise CleanupBlocked('请完成释放空间的二次确认')
     root=safe_dir(g.root);folder,journal,plan=load_manifest(root,ident)
     if plan.get('state')!='isolated':raise CleanupBlocked('仅允许释放完整隔离的批次，不自动续删')
     items=plan['items'];moves=plan['moves']
     if not items or not moves:raise CleanupBlocked('隔离记录为空')
+    if automated and (len(items)!=1 or len(moves)!=1 or items[0]['fp'][-1]!=1):raise CleanupBlocked('多硬链接或多文件批次不自动永久删除')
     qb=get(g.settings,fresh=True);groups={}
     for m in moves:
         rel=m['src'];seg=parts(rel)
@@ -73,6 +76,7 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
         if inode in qb['inodes'] or host_open_handles(entries[0][2]):raise CleanupBlocked('文件正在使用')
         for dest,m,fp in entries:
             if fingerprint(dest)!=fp or safe_local(root,m['src']).exists():raise CleanupBlocked('隔离文件或原位置变化')
+    if automated:authorization_check()
     before=os.statvfs(folder);free=before.f_bavail*before.f_frsize
     removed=Counter();plan['state']='releasing';durable_save(journal,plan)
     try:
@@ -83,6 +87,7 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
                     current=file_fp(os.stat(dest.name,dir_fd=fd,follow_symlinks=False))
                     if current[:4]!=fp[:4] or current[-1]!=fp[-1]-removed[inode] or (not removed[inode] and current!=fp):raise CleanupBlocked('释放过程中发现文件变化')
                     if host_open_handles(current):raise CleanupBlocked('隔离文件正在使用')
+                    if automated:authorization_check()
                     m['state']='releasing';durable_save(journal,plan)
                     os.unlink(dest.name,dir_fd=fd);os.fsync(fd);removed[inode]+=1
                     m['state']='released';durable_save(journal,plan)

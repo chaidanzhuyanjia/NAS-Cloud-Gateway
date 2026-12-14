@@ -99,6 +99,7 @@ class JobStore:
                 for a in c.execute("select job_id from auto_release where operation=? and state='sent'",(operation,)).fetchall():
                     ident=a[0];row=result.get(ident,{})
                     state=row.get('state','blocked')
+                    if state not in ('released','isolated','cleanup_review','blocked'):state='blocked'
                     message=row.get('detail') or detail or '自动释放未确认，请手动检查'
                     c.execute("update auto_release set state=?,detail=? where job_id=?",(state,message,ident))
                     # Only a confirmed completed isolation manifest may produce released.

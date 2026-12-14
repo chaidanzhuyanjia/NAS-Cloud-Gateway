@@ -92,16 +92,27 @@ class Service:
             rows=c.execute("select a.job_id from auto_release a join jobs j on j.id=a.job_id where a.operation=? and a.state='sent' and j.state='verified' and j.mode in ('rapid','upload')",(m['id'],)).fetchall()
         if set(x[0] for x in rows)!=set(m['ids']):raise ValueError('自动释放授权与已核验任务不匹配')
 
+    def check_one_auto_intent(self,operation,ident):
+        with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
+            row=c.execute("select 1 from auto_release a join jobs j on j.id=a.job_id where a.operation=? and a.job_id=? and a.state='sent' and j.state='verified' and j.mode in ('rapid','upload')",(operation,ident)).fetchone()
+        if not row:raise CleanupBlocked('本次自动释放授权已失效；不继续删除')
+
     def automatic(self,g,m):
         from .gateway import log_safe_failure
         results=[]
         self.check_auto_intents(m)
+        stop=False
         for ident in m['ids']:
+            if stop:
+                results.append({'id':ident,'state':'blocked','detail':'前一文件释放状态异常，停止后续自动删除'});continue
             # An independent manifest per file allows unaffected files to proceed.
             # The job identifier is stable; existing manifests are never replayed.
             try:
-                move_batch(g,[ident],self.db,writers_paused=True,playback_confirmed=False,automated=True,batch_id=ident)
-                release(g,ident,writers_paused=True,playback_confirmed=False,confirmed=True,automated=True)
+                authorize=lambda:self.check_one_auto_intent(m['id'],ident)
+                authorize()
+                move_batch(g,[ident],self.db,writers_paused=True,playback_confirmed=False,automated=True,batch_id=ident,authorization_check=authorize)
+                authorize()
+                release(g,ident,writers_paused=True,playback_confirmed=False,confirmed=True,automated=True,authorization_check=authorize)
                 results.append({'id':ident,'state':'released','detail':'自动释放完成；云端保留'})
             except Exception as exc:
                 log_safe_failure('automatic-release',exc)
@@ -112,7 +123,8 @@ class Service:
                     current=manifest.get('state')
                     state='released' if current=='released' else 'isolated' if current=='isolated' else 'cleanup_review'
                     if state=='isolated':detail+='；本地文件仍在隔离区，可恢复'
-                    if state=='cleanup_review':detail+='；检查隔离记录，不自动续删'
+                    if state=='cleanup_review':
+                        detail+='；检查隔离记录，不自动续删';stop=True
                 except Exception:pass
                 results.append({'id':ident,'state':state,'detail':detail})
         return {'rows':results}
@@ -129,12 +141,12 @@ class Service:
         if action not in ('preview','auto_release') and m.get('writers_paused') is not True:raise ValueError('请确认相关写入已暂停')
         if action in ('isolate','release') and m.get('playback_confirmed') is not True:raise ValueError('请确认云端影片可以播放')
         if action=='release' and m.get('confirmed') is not True:raise ValueError('需二次确认永久释放')
-        if action=='auto_release':self.check_auto_intents(m)
         with self.lock:
             if self.path(ident).exists():
                 old=self.read(ident)
                 if old['action']!=action or old.get('request')!=m:raise ValueError('操作编号已使用')
                 return {k:v for k,v in old.items() if k!='request'}
+            if action=='auto_release':self.check_auto_intents(m)
             if self.active:raise ValueError('已有清理操作正在运行')
             row={'id':ident,'action':action,'state':'running','created':time.time(),'detail':'正在检查，请勿启动新的下载或整理','request':m.copy()}
             self.save(row);self.active=ident;self.pool.submit(self.run,row,m.copy());return {k:v for k,v in row.items() if k!='request'}

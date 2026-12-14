@@ -17,7 +17,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 log=logging.getLogger('gateway')
 security=HTTPBasic()
@@ -360,6 +360,9 @@ class SelectedRetry(BaseModel):
     mode: str
     expected_prefix: str
     expected_base: str
+    auto_release: StrictBool = False
+    release_confirmed: StrictBool = False
+    writers_paused: StrictBool = False
 
 @app.post('/api/jobs/retry-selected',dependencies=[Depends(auth),Depends(mutation)],status_code=202)
 def retry_selected(req:Request,b:SelectedRetry):
@@ -367,8 +370,11 @@ def retry_selected(req:Request,b:SelectedRetry):
         g=req.app.state.g
         if b.expected_base!=g.ol.base or b.expected_prefix!=g.prefix:raise HTTPException(409,'115账户已变化，请重新确认')
         if b.mode not in ('rapid','upload','verify','original'):raise ValueError('请选择重试方式')
+        if b.auto_release and (b.mode not in ('rapid','upload') or not b.release_confirmed or not b.writers_paused):raise ValueError('自动释放需要明确传输模式及本次授权')
         rows=g.store.selected_retry(b.ids,b.mode)
-        return {'ids':g.submit([Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows],replaces=[x['id'] for x in rows if x['state']!='verified'])}
+        kwargs={'replaces':[x['id'] for x in rows if x['state']!='verified']}
+        if b.auto_release:kwargs['auto_release']=True
+        return {'ids':g.submit([Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows],**kwargs)}
 
 class RemoveRecords(BaseModel):
     ids: list[str] | None = Field(default=None,max_length=50)

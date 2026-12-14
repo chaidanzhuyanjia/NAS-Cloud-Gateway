@@ -1,0 +1,103 @@
+import hashlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from app.job_store import JobStore
+from app.web_cleanup_agent import Service
+from app.batch_cleanup import move_batch
+from app.isolation_release import release
+from app.host_cleanup import CleanupBlocked
+from app.gateway import fingerprint
+
+class AutoReleaseIntentTests(unittest.TestCase):
+    def test_opt_in_verified_only_and_no_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'db';s=JobStore(path);session='a'*24;op='b'*24
+            old=s.add('old','old','rapid');s.claim(old);s.update(old,'verified')
+            a,b,c,d=s.add_many([('a','a','rapid'),('b','b','upload'),('c','c','verify'),('d','d','rapid')],auto_session=session)
+            for ident,state in ((a,'verified'),(b,'missed'),(c,'verified')):
+                s.claim(ident);s.update(ident,state)
+            self.assertEqual(s.next_auto_release(session,op),[])
+            s.cancel(d);s.set_paused(True)
+            self.assertEqual(s.next_auto_release(session,op),[])
+            s.set_paused(False)
+            self.assertEqual(s.next_auto_release(session,op),[a])
+            self.assertEqual(s.next_auto_release(session,'c'*24),[])
+            self.assertEqual(s.auto_summary(session),{'sent':1,'skipped':2})
+            JobStore(path)
+            self.assertEqual(s.auto_summary(session),{'interrupted':1,'skipped':2})
+            self.assertEqual(s.next_auto_release(session,'d'*24),[])
+    def test_cancel_and_failed_release_preserve_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=JobStore(Path(tmp)/'db');session='a'*24;op='b'*24
+            a=s.add_many([('a','a','upload')],auto_session=session)[0]
+            s.claim(a);s.update(a,'verified')
+            self.assertEqual(s.next_auto_release(session,op),[a])
+            s.finish_auto_release(op,[{'id':a,'state':'blocked','detail':'正在做种'}],'')
+            self.assertEqual(s.page(state='verified')['total'],1)
+            self.assertIn('正在做种',s.page(state='verified')['rows'][0]['detail'])
+            b=s.add_many([('b','b','rapid')],auto_session=session)[0]
+            s.claim(b);s.update(b,'verified')
+            self.assertEqual(s.cancel_auto_release(session),1)
+            self.assertEqual(s.next_auto_release(session,'c'*24),[])
+    def test_socket_requires_dispatch_and_revokes_on_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db');session='a'*24;op='b'*24
+            ident=s.add_many([('a','a','rapid')],auto_session=session)[0]
+            s.claim(ident);s.update(ident,'verified')
+            svc=Service(root,root/'db',control)
+            m={'action':'auto_release','id':op,'ids':[ident]}
+            try:
+                with self.assertRaises(ValueError):svc.check_auto_intents(m)
+                self.assertEqual(s.next_auto_release(session,op),[ident])
+                svc.check_auto_intents(m);svc.check_one_auto_intent(op,ident)
+                with self.assertRaises(ValueError):svc.check_auto_intents({**m,'ids':['f'*24]})
+                JobStore(root/'db')
+                with self.assertRaises(CleanupBlocked):svc.check_one_auto_intent(op,ident)
+            finally:svc.pool.shutdown()
+    def test_only_verify_and_unconfirmed_plan_blocked(self):
+        from app.migration_plan import PlanRequest, build_plan, SubmitRequest
+        with self.assertRaises(ValueError):build_plan(None,PlanRequest(sources=['a'],mode='verify',auto_release=True))
+        req=SubmitRequest(sources=['a'],mode='upload',auto_release=True,revision='a'*64)
+        self.assertFalse(req.release_confirmed);self.assertFalse(req.writers_paused)
+
+@unittest.skipUnless(os.name=='posix','Linux file operations required')
+class AutoReleaseFileTests(unittest.TestCase):
+    def fixture(self,root,linked=False):
+        (root/'movies').mkdir();(root/'TV').mkdir()
+        p=root/'movies'/'a.mkv';p.write_bytes(b'abc')
+        paths=['movies/a.mkv']
+        if linked:
+            os.link(p,root/'TV'/'b.mkv');paths.append('TV/b.mkv')
+        fp=fingerprint(p);sha=hashlib.sha1(b'abc').hexdigest()
+        row={'id':'a'*24,'local':'movies/a.mkv','cloud':'a.mkv','fp':list(fp),'paths':paths,'strm':['STRM/a.strm'],'bytes':3,'state':'candidate','sha1':sha,'cloud_base':'115-native://123/0','cloud_path':'/115/a.mkv'}
+        g=SimpleNamespace(root=root,prefix='/115',ol=SimpleNamespace(base='115-native://123/0',get=lambda _: {'is_dir':False,'size':3,'hash_info':{'sha1':sha}}),settings={'STRM_SCAN_DIR':'STRM'})
+        return g,row,p
+    def test_automatic_rejects_hardlink_before_move(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();g,row,p=self.fixture(root,True)
+            with patch('app.batch_cleanup.preview',return_value=[row]):
+                with self.assertRaisesRegex(CleanupBlocked,'硬链接'):
+                    move_batch(g,[row['id']],root/'db',writers_paused=True,playback_confirmed=False,automated=True,authorization_check=lambda:None)
+            self.assertTrue(p.exists());self.assertTrue((root/'TV'/'b.mkv').exists())
+    def test_automatic_checks_range_before_move_and_releases_single_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();g,row,p=self.fixture(root)
+            args=dict(writers_paused=True,playback_confirmed=False,automated=True,authorization_check=lambda:None)
+            with patch('app.batch_cleanup.preview',return_value=[row]),patch('app.qb_index.get',return_value={'inodes':set()}),patch('app.batch_cleanup.host_open_handles',return_value=[]),patch('app.isolation_release.check_ranges',side_effect=CleanupBlocked('读取失败')):
+                with self.assertRaises(CleanupBlocked):move_batch(g,[row['id']],root/'db',**args)
+            self.assertTrue(p.exists())
+            with patch('app.batch_cleanup.preview',return_value=[row]),patch('app.qb_index.get',return_value={'inodes':set()}),patch('app.batch_cleanup.host_open_handles',return_value=[]),patch('app.isolation_release.host_open_handles',return_value=[]),patch('app.cleanup_review.associate',return_value={'complete':True,'matches':['a.strm']}),patch('app.isolation_release.check_ranges') as read:
+                ident=move_batch(g,[row['id']],root/'db',**args)['id']
+                with self.assertRaises(CleanupBlocked):
+                    release(g,ident,**{**args,'authorization_check':lambda:(_ for _ in ()).throw(CleanupBlocked('授权失效'))},confirmed=True)
+                self.assertTrue((root/'.nas115-isolation'/ident/'files/movies/a.mkv').exists())
+                result=release(g,ident,**args,confirmed=True)
+                self.assertEqual(result['state'],'released')
+                self.assertEqual(read.call_count,2)
+            self.assertFalse(p.exists())
+            self.assertFalse((root/'.nas115-isolation'/ident/'files/movies/a.mkv').exists())

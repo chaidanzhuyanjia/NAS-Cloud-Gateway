@@ -112,9 +112,11 @@ def private_dir(p):
     st=p.stat()
     if st.st_uid!=os.geteuid() or st.st_mode & 0o077:raise CleanupBlocked('隔离目录须为当前用户独占0700')
 
-def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automated=False):
+def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automated=False,authorization_check=None):
     from .gateway import safe_local,fingerprint
     from .qb_index import get
+    if automated and not callable(authorization_check):raise CleanupBlocked('自动释放必须有实时授权检查')
+    if automated:authorization_check()
     if not writers_paused or not (playback_confirmed or automated):
         raise CleanupBlocked('须暂停相关写入并确认云端播放抽检')
     # The CLI must be run with gateway stopped and with no competing writers.
@@ -130,6 +132,7 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
             src=safe_local(root,item['local']);remote=g.ol.get(item['cloud_path'])
             check_ranges(g,item,remote,src,item['bytes'])
             if fingerprint(src)!=tuple(item['fp']):raise CleanupBlocked('读取期间本地文件变化')
+    if automated:authorization_check()
     q=root/'.nas115-isolation'
     private_dir(q)
     ident=batch_id or secrets.token_hex(12)
@@ -156,6 +159,7 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
             if tuple(item['fp'][:2]) in qb['inodes'] or host_open_handles(tuple(item['fp'])):
                 raise CleanupBlocked('存在QB引用或打开句柄')
         for move in plan['moves']:
+            if automated:authorization_check()
             src=safe_local(root,move['src']);dst=folder/move['dst']
             fp=fingerprint(src);expected=tuple(move['fp'])
             # rename changes ctime of all hardlinks, preserve dev/ino/size/mtime/nlink.
