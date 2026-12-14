@@ -41,6 +41,72 @@ class NativeTests(unittest.TestCase):
         for bad in (raw.replace('mp:','evil:'),raw+'&pickcode='+'b'*17,raw.replace('redirect_url','other'),raw+'#fragment'):
             self.assertIsNone(moviepilot_pickcode(bad,base))
 
+    def test_directory_count_conflict_recovers_with_delayed_full_rescan(self):
+        from unittest.mock import patch
+        calls=[]
+        def handler(r):
+            self.assertEqual(r.method,'GET')
+            self.assertEqual(r.url.path,'/open/ufile/files')
+            offset=int(r.url.params['offset']);calls.append(offset)
+            total=101 if len(calls)==1 else 102
+            rows=[{'fn':str(i),'fid':str(i+10),'pid':'1','fc':'1'} for i in range(total)]
+            return httpx.Response(200,json={'state':True,'cid':1,'count':total,'data':rows[offset:offset+100]})
+        n=Native115('test','1',httpx.MockTransport(handler))
+        n.remember_path(['cached'],'9')
+        with patch('app.native115.time.sleep') as sleep:
+            rows=n.entries('1')
+        self.assertEqual(calls,[0,100,0,100])
+        self.assertEqual(len(rows),102)
+        self.assertEqual(rows['101']['fid'],'111')
+        sleep.assert_called_once_with(1)
+        self.assertEqual(n._parents,{})
+
+    def test_repeated_directory_conflict_is_bounded_and_never_returns_partial(self):
+        from unittest.mock import patch,call
+        from app.native115 import DirectoryChanged,DIRECTORY_RETRY_DELAYS
+        calls=[]
+        def handler(r):
+            self.assertEqual(r.method,'GET')
+            offset=int(r.url.params['offset']);calls.append(offset)
+            total=101 if offset==0 else 102
+            rows=[{'fn':str(i),'fid':str(i+10),'pid':'1','fc':'1'} for i in range(total)]
+            return httpx.Response(200,json={'state':True,'cid':1,'count':total,'data':rows[offset:offset+100]})
+        n=Native115('test','1',httpx.MockTransport(handler))
+        with patch('app.native115.time.sleep') as sleep:
+            with self.assertRaisesRegex(DirectoryChanged,'目录持续变化'):
+                n.entries('1')
+        self.assertEqual(calls,[0,100]*5)
+        self.assertEqual(sleep.call_args_list,[call(x) for x in DIRECTORY_RETRY_DELAYS])
+
+    def test_duplicate_page_and_empty_page_recover_without_partial_results(self):
+        from unittest.mock import patch
+        for bad in ('duplicate','empty'):
+            with self.subTest(bad=bad):
+                calls=[]
+                rows=[{'fn':str(i),'fid':str(i+10),'pid':'1','fc':'1'} for i in range(101)]
+                def handler(r):
+                    offset=int(r.url.params['offset']);calls.append(offset)
+                    page=rows[offset:offset+100]
+                    if len(calls)==2:page=[rows[0]] if bad=='duplicate' else []
+                    return httpx.Response(200,json={'state':True,'cid':1,'count':101,'data':page})
+                n=Native115('test','1',httpx.MockTransport(handler))
+                with patch('app.native115.time.sleep') as sleep:
+                    self.assertEqual(len(n.entries('1')),101)
+                sleep.assert_called_once_with(1)
+                self.assertEqual(calls,[0,100,0,100])
+
+    def test_invalid_directory_identity_not_retried_as_conflict(self):
+        from unittest.mock import patch
+        calls=[]
+        def handler(r):
+            calls.append(r.url.path)
+            return httpx.Response(200,json={'state':True,'cid':1,'count':1,'data':[{'fn':'x','fid':'2','pid':'999','fc':'1'}]})
+        n=Native115('test','1',httpx.MockTransport(handler))
+        with patch('app.native115.time.sleep') as sleep:
+            with self.assertRaisesRegex(ValueError,'目录条目异常'):n.entries('1')
+        self.assertEqual(calls,['/open/ufile/files'])
+        sleep.assert_not_called()
+
     def test_queue_rapid_never_calls_put_and_reconciles(self):
         from unittest.mock import Mock
         from app.gateway import Gateway, Job, JobStore

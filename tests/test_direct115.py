@@ -37,6 +37,25 @@ class Direct115Tests(unittest.TestCase):
                 self.assertTrue((media/'a.mkv').exists())
                 self.assertEqual(calls.count('/open/upload/init'),1)
             finally:g.pool.shutdown()
+    def test_unstable_directory_never_replays_write_or_masks_conflict(self):
+        from app.native115 import DirectoryChanged
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'a.mkv';p.write_bytes(b'abc')
+            c=NativeCloud(self.config());c._uid='123'
+            c.native=Mock();c.native.cid='0';c.native.parent.return_value='0'
+            c.native.entries.side_effect=DirectoryChanged('115目录持续变化')
+            with self.assertRaises(DirectoryChanged):c.preflight('/115/a.mkv',3,'rapid')
+            c.native.entries.assert_called_once()
+            c.native.request.assert_not_called()
+            c.native.initialize.assert_not_called()
+            with self.assertRaises(DirectoryChanged):c.rapid_only('/115/a.mkv',p,fingerprint(p),hashlib.sha1(b'abc').hexdigest())
+            c.native.initialize.assert_not_called()
+            with patch.object(c,'get',side_effect=DirectoryChanged('115目录持续变化')) as get,patch('app.direct115.time.sleep') as sleep:
+                with self.assertRaises(DirectoryChanged):c.confirm('/115/a.mkv',3,hashlib.sha1(b'abc').hexdigest())
+                get.assert_called_once()
+                sleep.assert_not_called()
+            self.assertTrue(p.exists())
+
     def test_miss_rapid_only_never_uploads(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'a';p.write_bytes(b'abc');c=NativeCloud(self.config())

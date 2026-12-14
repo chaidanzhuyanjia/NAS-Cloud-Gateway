@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from .native115 import Native115, SHA, PICK, native_matches, RapidMiss
+from .native115 import Native115, SHA, PICK, native_matches, RapidMiss, DirectoryChanged
 from .settings import save
 
 PAYLOAD_CAP = 112 * 1024  # Default 1 Mbps target, not a global ceiling.
@@ -305,6 +305,10 @@ class NativeCloud:
             def conflict(row):
                 return row and (str(row.get('fc'))!='1' or (str(row.get('fta'))=='1' and row.get('fs')!=size))
             try:old=self.native.entries(cid).get(seg[-1])
+            except DirectoryChanged:
+                # entries() already exhausted the read-only retry budget.
+                # Do not turn an inconclusive scan into a directory creation.
+                raise
             except ValueError:
                 self.native.invalidate_paths()
                 cid=self.ensure_parent(seg[:-1])
@@ -374,6 +378,10 @@ class NativeCloud:
                 d=self.get(path)
                 if not d.get('is_dir') and d.get('size')==size and remote_sha1(d)==digest:return d
                 if d.get('is_dir') or (remote_sha1(d) and remote_sha1(d)!=digest):raise ValueError('115同名文件内容不符')
+            except DirectoryChanged:
+                # Preserve the real cause; the scan already performed retries.
+                # This must not be treated as missing data or trigger re-upload.
+                raise
             except (ValueError,httpx.HTTPError,OSError):
                 if i+1==attempts:raise ValueError('115文件完整性尚未确认；源文件保留') from None
             if i+1<attempts:time.sleep(1+i)

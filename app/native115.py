@@ -16,6 +16,13 @@ class RapidMiss(ValueError):
     pass
 
 
+class DirectoryChanged(ValueError):
+    """A read-only directory scan did not yield a consistent snapshot."""
+
+
+DIRECTORY_RETRY_DELAYS = (1, 2, 4, 8)
+
+
 class Native115:
     def __init__(self, token, root_cid, transport=None, tokens=None, refresh=""):
         if not (token or (tokens and refresh)) or not re.fullmatch(r'[0-9]+', root_cid):
@@ -73,10 +80,17 @@ class Native115:
         return total,rows
 
     def entries(self,cid):
-        for attempt in range(2):
+        # Retry only a read-only scan. Never replay mkdir/upload/init here.
+        # Start again at offset zero, discard all partially collected rows.
+        for attempt in range(len(DIRECTORY_RETRY_DELAYS)+1):
             try:return self._entries(cid)
-            except ValueError as e:
-                if attempt or str(e) not in ('115目录扫描期间变化','115目录条目或分页冲突'):raise
+            except DirectoryChanged:
+                self.invalidate_paths()
+                if attempt==len(DIRECTORY_RETRY_DELAYS):
+                    raise DirectoryChanged('115目录持续变化，多次读取未取得一致结果；源文件保留，请稍后重新秒传或核验') from None
+                delay=DIRECTORY_RETRY_DELAYS[attempt]
+                logging.getLogger('gateway').info('115 directory scan conflict; retry=%s delay=%ss',attempt+1,delay)
+                time.sleep(delay)
 
     def _entries(self, cid):
         rows, expected, ids = {}, None, set()
@@ -88,15 +102,18 @@ class Native115:
                 raise ValueError('115目录响应不完整')
             if expected is None: expected = total
             if total != expected or len(rows)+len(data)>total:
-                raise ValueError('115目录扫描期间变化')
+                logging.getLogger('gateway').info('115 directory count changed; offset=%s expected=%s reported=%s page_rows=%s',len(rows),expected,total,len(data))
+                raise DirectoryChanged('115目录扫描期间变化')
             for x in data:
                 if not isinstance(x,dict): raise ValueError('115目录条目异常')
                 name, fid = x.get('fn'), str(x.get('fid',''))
-                if not isinstance(name,str) or not name or name in rows or fid in ids or not fid.isdecimal() or str(x.get('pid'))!=cid or str(x.get('fc')) not in ('0','1'):
-                    raise ValueError('115目录条目或分页冲突')
+                if not isinstance(name,str) or not name or '/' in name or not fid.isdecimal() or str(x.get('pid'))!=cid or str(x.get('fc')) not in ('0','1'):
+                    raise ValueError('115目录条目异常')
+                if name in rows or fid in ids:
+                    raise DirectoryChanged('115目录条目或分页冲突')
                 rows[name]=x; ids.add(fid)
             if len(rows)==total: return rows
-            if not data: raise ValueError('115目录分页不完整')
+            if not data: raise DirectoryChanged('115目录分页不完整')
         raise ValueError('115目录扫描超限')
 
     def invalidate_paths(self):
