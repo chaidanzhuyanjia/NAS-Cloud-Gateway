@@ -85,3 +85,30 @@ class IsolatedReleaseTests(unittest.TestCase):
             self.assertFalse((folder/'files/movies/a.mkv').exists())
             self.assertFalse((folder/'files/TV/alias.mkv').exists())
             self.assertEqual(untouched.read_bytes(),b'other')
+
+class TaskRemovalTests(unittest.TestCase):
+    def test_remove_selected_and_group_without_touching_media(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);source=root/'a.mkv';source.write_bytes(b'media')
+            s=JobStore(root/'jobs.db')
+            a=s.add(str(source),'a','rapid');s.claim(a);s.update(a,'blocked')
+            b=s.add(str(source),'b','rapid');s.claim(b);s.update(b,'interrupted')
+            c=s.add(str(source),'c','rapid');s.claim(c);s.update(c,'verified')
+            d=s.add(str(source),'d','rapid')
+            with self.assertRaises(ValueError):s.remove_records(ids=[a,c])
+            self.assertEqual(s.page(state='failed')['total'],2)
+            self.assertEqual(s.remove_records(ids=[a]),1)
+            self.assertEqual(s.page(state='failed')['total'],1)
+            self.assertEqual(s.remove_records(group='failed'),1)
+            self.assertEqual(s.page(state='failed')['total'],0)
+            self.assertEqual(s.page(state='verified')['total'],1)
+            self.assertEqual(s.page(state='working')['total'],1)
+            self.assertEqual(source.read_bytes(),b'media')
+            with self.assertRaises(ValueError):s.remove_records(ids=[d])
+            from contextlib import closing
+            with closing(s.db()) as db:self.assertEqual(db.execute('select count(*) from jobs_archive').fetchone()[0],2)
+    def test_delete_requires_explicit_scope(self):
+        with tempfile.TemporaryDirectory() as t:
+            s=JobStore(Path(t)/'jobs.db')
+            for args in ({},{'group':'verified'},{'ids':[]},{'ids':['a'*24],'group':'failed'}):
+                with self.assertRaises(ValueError):s.remove_records(**args)

@@ -146,6 +146,32 @@ class JobStore:
                 else:
                     c.execute("update jobs set state='cleanup_review',detail='清理状态需核对；请在隔离区处理',updated=? where id=? and state in ('verified','isolated')",(time.time(),ident))
 
+    def remove_records(self, *, ids=None, group=None):
+        # UI deletion hides records, not media or upload checkpoints. A tombstone
+        # remains in the archive to prevent accidental replay of older attempts.
+        removable=('blocked','interrupted','missed','cancelled')
+        groups={'failed':('blocked','interrupted'),'missed':('missed',),'history':('cancelled',)}
+        if (ids is None)==(group is None):raise ValueError('请选择明确的删除范围')
+        if ids is not None:
+            if not ids or len(ids)>50 or len(set(ids))!=len(ids):raise ValueError('请选择1至50条不同记录')
+            if any(not isinstance(x,str) or len(x)!=24 or any(c not in '0123456789abcdef' for c in x) for x in ids):raise ValueError('任务编号无效')
+            where='id in ('+','.join('?' for _ in ids)+')'
+            params=tuple(ids)
+        else:
+            if group not in groups:raise ValueError('该分类不允许批量删除')
+            params=groups[group];where='state in ('+','.join('?' for _ in params)+')'
+        with closing(self.db()) as c:
+            c.execute('begin immediate')
+            try:
+                rows=c.execute('select id,state from jobs where '+where,params).fetchall()
+                if ids is not None and len(rows)!=len(ids):raise ValueError('部分任务已变化，请刷新')
+                if any(x['state'] not in removable for x in rows):raise ValueError('正在迁移、已核验或隔离记录不可删除')
+                c.execute('insert into jobs_archive select * from jobs where '+where,params)
+                n=c.execute('delete from jobs where '+where,params).rowcount
+                c.commit();return n
+            except BaseException:
+                c.rollback();raise
+
     def clear_records(self,state):
         if state not in ('cancelled','blocked','interrupted','missed'):
             raise ValueError('只能归档非活动且未核验的记录')

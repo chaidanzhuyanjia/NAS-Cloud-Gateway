@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f5f6f8"><title>115 影视迁移</title><link rel="stylesheet" href="/ui.css"><script src="/ui.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f5f6f8"><title>115 影视迁移</title><link rel="stylesheet" href="/ui.css?v=20261214-2"><script src="/ui.js?v=20261214-2" defer></script></head>
 <body><div class="shell"><aside class="sidebar"><div class="brand"><span class="brandIcon">115</span><div><strong>影视迁移</strong><small>群晖 → 115</small></div></div><nav aria-label="主导航"><button data-tab="migration" class="active"><span>▦</span>迁移</button><button data-tab="tasks"><span>≡</span>任务</button><button data-tab="settings"><span>⚙</span>设置</button></nav><div class="sideFooter">NAS Cloud Gateway</div></aside>
 <main><header class="top"><div><div class="eyebrow">NAS / 115</div><h1 id="heading">迁移</h1></div><button id="refresh" class="ghost">刷新</button></header><div id="notice" role="status" aria-live="polite" hidden></div>
 <section id="migration">
@@ -20,8 +20,8 @@
 <section id="tasks" hidden>
   <div id="taskCategories" class="categories" role="group" aria-label="任务分类"></div>
   <div class="panel taskPanel"><div class="sectionHead"><div><h2 id="taskTitle">正在迁移</h2><p id="taskSummary" class="muted"></p></div><div id="queueActions" class="toolbar"><button id="queuePause">暂停队列</button><button id="cancelQueued" class="ghost">取消排队</button></div></div>
-    <div id="taskActions" class="toolbar selectionActions" hidden><label class="check"><input id="selectPage" type="checkbox">全选本页</label><span id="taskSelected"></span><button id="taskPrimary" class="primary">处理所选</button><details id="moreTaskActions"><summary>更多</summary><div class="toolbar"><button id="retryRapid">重新秒传</button><button id="retryVerify">重新核验</button><button id="archiveState">归档记录</button></div></details></div>
-    <div id="taskRows" class="taskRows"></div><div id="taskPager" class="pager"><button id="jobPrev">上一页</button><span id="jobPage"></span><button id="jobNext">下一页</button></div>
+    <div id="taskActions" class="toolbar selectionActions" hidden><label class="check"><input id="selectPage" type="checkbox">全选本页</label><span id="taskSelected"></span><button id="taskPrimary" class="primary">处理所选</button><button id="deleteQuick" class="deleteText" hidden>删除所选</button><details id="moreTaskActions"><summary>更多</summary><div class="toolbar"><button id="retryRapid">重新秒传</button><button id="retryVerify">重新核验</button><button id="deleteSelected">删除所选记录</button><button id="archiveState">清空此类记录</button></div></details></div>
+    <div class="taskFilter"><input id="taskSearch" type="search" placeholder="搜索本页文件" aria-label="搜索本页任务"><span id="taskVisible"></span></div><div id="taskRows" class="taskRows"></div><div id="taskPager" class="pager"><button id="jobPrev">上一页</button><span id="jobPage"></span><button id="jobNext">下一页</button></div>
     <div id="spacePanel" hidden><div id="spaceStatus" class="muted"></div><div id="spaceOperations"></div><div id="spaceBatches"></div><div id="spacePager" class="pager"><button id="spacePrev">上一页</button><span id="spacePage"></span><button id="spaceNext">下一页</button></div></div>
   </div>
 </section>
@@ -36,5 +36,6 @@
 </section>
 </main></div>
 <dialog id="picker" aria-labelledby="pickerTitle"><div class="dialogHead"><h2 id="pickerTitle">选择文件</h2><button id="closePicker" class="ghost">关闭</button></div><div class="locationBar"><button id="up">上一级</button><span id="pickerPath"></span></div><div class="searchRow"><input id="fileSearch" type="search" placeholder="搜索当前目录" aria-label="搜索"><button id="pickerSelectPage">全选本页</button></div><div id="entries" class="fileGrid"></div><div class="pager"><button id="prev">上一页</button><span id="pickerPage"></span><button id="next">下一页</button></div><div class="dialogFoot"><span id="pickerCount"></span><button id="pickerDone" class="primary">确定</button></div></dialog>
+<dialog id="taskDetail" aria-labelledby="detailTitle"><div class="dialogHead"><h2 id="detailTitle">任务详情</h2><button id="detailClose" class="ghost">关闭</button></div><div id="detailBody"></div><div id="detailActions" class="toolbar"></div></dialog>
 <dialog id="confirmDialog" aria-labelledby="confirmTitle"><div class="dialogHead"><h2 id="confirmTitle">确认操作</h2></div><p id="confirmMessage"></p><div id="confirmItems"></div><div class="dialogFoot"><button id="confirmCancel">取消</button><button id="confirmOk" class="primary">确认</button></div></dialog>
 </body></html>

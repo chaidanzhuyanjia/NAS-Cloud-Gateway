@@ -327,6 +327,17 @@ def retry_selected(req:Request,b:SelectedRetry):
         rows=g.store.selected_retry(b.ids,b.mode)
         return {'ids':g.submit([Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows])}
 
+class RemoveRecords(BaseModel):
+    ids: list[str] | None = Field(default=None,max_length=50)
+    group: str | None = None
+
+@app.post('/api/jobs/remove-records',dependencies=[Depends(auth),Depends(mutation)])
+def remove_records(req:Request,b:RemoveRecords):
+    with req.app.state.config_lock:
+        g=req.app.state.g
+        with maintenance_lock(g.store.path,create=True):
+            return {'removed':g.store.remove_records(ids=b.ids,group=b.group)}
+
 class ArchiveRequest(BaseModel):
     state: str
 
@@ -444,7 +455,7 @@ def account_update(req:Request,b:AccountUpdate):
 @app.get('/api/settings',dependencies=[Depends(auth)])
 def get_settings(req:Request):
     g=req.app.state.g
-    return {'values':service_settings.public(g.settings),'cloud_identity':cloud_identity(g), 'upload_enabled':g.upload_enabled(),
+    return {'values':service_settings.public(g.settings),'cloud_identity':cloud_identity(g), 'upload_enabled':g.upload_enabled(), 'upload_allowed':g.allow_upload,
             'media_root':str(g.root),'active_jobs':g.store.active_count()}
 
 @app.put('/api/settings',dependencies=[Depends(auth),Depends(mutation)])
@@ -472,7 +483,7 @@ async def put_settings(req:Request):
                 new.ol.listing(new.prefix,1)
             service_settings.save(req.app.state.settings_path,values)
             req.app.state.g=new
-            return {'values':service_settings.public(values),'cloud_identity':cloud_identity(new), 'upload_enabled':new.upload_enabled(),
+            return {'values':service_settings.public(values),'cloud_identity':cloud_identity(new), 'upload_enabled':new.upload_enabled(), 'upload_allowed':new.allow_upload,
                     'media_root':str(new.root),'active_jobs':0}
     return await run_in_threadpool(apply)
 
