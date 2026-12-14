@@ -30,7 +30,7 @@ def locate_all(roots, target, limit=500000):
                 for entry in entries:
                     examined+=1
                     if examined>limit: raise CleanupBlocked('硬链接扫描未完成，请扩大独立扫描范围')
-                    if entry.is_symlink() or entry.name.casefold() in ('@eadir','#recycle','@tmp','.snapshot') or 'immich' in entry.name.casefold(): continue
+                    if entry.is_symlink() or entry.name.casefold() in ('@eadir','#recycle','@tmp','.snapshot','.nas115-isolation') or 'immich' in entry.name.casefold(): continue
                     st=entry.stat(follow_symlinks=False)
                     if stat.S_ISDIR(st.st_mode): stack.append(Path(entry.path))
                     elif stat.S_ISREG(st.st_mode) and (st.st_dev,st.st_ino)==before[:2]:

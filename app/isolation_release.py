@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 from collections import Counter
-from .batch_cleanup import ID,ROOTS,safe_dir
+from .batch_cleanup import ID,ROOTS,safe_dir,valid_cleanup_path,ensure_aliases_unused
 from .cleanup_tasks import durable_save
 from .host_cleanup import CleanupBlocked,open_parent,file_fp,host_open_handles
 
@@ -45,11 +45,11 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
     if plan.get('state')!='isolated':raise CleanupBlocked('仅允许释放完整隔离的批次，不自动续删')
     items=plan['items'];moves=plan['moves']
     if not items or not moves:raise CleanupBlocked('隔离记录为空')
-    if automated and (len(items)!=1 or len(moves)!=1 or items[0]['fp'][-1]!=1):raise CleanupBlocked('多硬链接或多文件批次不自动永久删除')
+    if automated and (len(items)!=1 or len(moves)!=items[0]['fp'][-1] or (len(moves)>1 and plan.get('expanded_aliases') is not True)):raise CleanupBlocked('自动释放硬链接清单不完整')
     qb=get(g.settings,fresh=True);groups={}
     for m in moves:
         rel=m['src'];seg=parts(rel)
-        if len(seg)<2 or seg[0] not in ROOTS or m['dst']!='files/'+rel or m.get('state')!='isolated':raise CleanupBlocked('隔离路径或状态异常')
+        if not valid_cleanup_path(rel,plan.get('expanded_aliases') is True) or m['dst']!='files/'+rel or m.get('state')!='isolated':raise CleanupBlocked('隔离路径或状态异常')
         original=safe_local(root,rel);dest=safe_local(folder,m['dst'])
         if original.exists() or original.is_symlink():raise CleanupBlocked('原位置已有文件，停止释放')
         fp=fingerprint(dest);exp=tuple(m['fp'])
@@ -61,6 +61,7 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
         exp=tuple(item['fp']);inode=exp[:2]
         if inode in seen or inode not in groups:raise CleanupBlocked('隔离文件身份异常')
         seen.add(inode);entries=groups[inode]
+        if getattr(g,'db',None) is not None:ensure_aliases_unused(g.db,item['id'],[m['src'] for _,m,_ in entries])
         if len(entries)!=exp[-1] or references(qb,inode,[safe_local(root,m['src']) for _,m,_ in entries]) or host_open_handles(exp):raise CleanupBlocked('文件存在未识别链接、做种引用或正在使用')
         if item.get('cloud_base')!=g.ol.base or item.get('cloud_path')!=cloudpath(g.prefix,item['cloud']):raise CleanupBlocked('115账户或目标位置变化')
         remote=g.ol.get(item['cloud_path'])

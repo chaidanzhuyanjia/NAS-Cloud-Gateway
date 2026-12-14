@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from .batch_cleanup import preview,move_batch,restore,context,safe_dir,ID,verified_scope,MAX_BULK,cleanup_failure
+from .batch_cleanup import preview,move_batch,restore,context,safe_dir,ID,verified_scope,MAX_BULK,cleanup_failure,SeedProtected
 from .cleanup_tasks import durable_save
 from .host_cleanup import CleanupBlocked
 from .maintenance import maintenance_lock
@@ -18,6 +18,7 @@ class Service:
     def __init__(self,root,db,control):
         self.root=safe_dir(Path(root));self.db=Path(db);self.control=Path(control)
         self.records=self.control/'operations';self.records.mkdir(mode=0o700,exist_ok=True)
+        self.protected=self.control/'seed-protected';self.protected.mkdir(mode=0o700,exist_ok=True)
         self.lock=threading.RLock();self.pool=ThreadPoolExecutor(max_workers=1);self.active=None
         for p in self.records.glob('*.json'):
             row=json.loads(p.read_text())
@@ -77,7 +78,8 @@ class Service:
                 if row['action']=='bulk_release':row['rows']=row.get('rows',[])[-30:]
                 if 'rows' in row:row['rows']=[{k:v for k,v in x.items() if k in ('id','local','cloud','bytes','state','detail')} for x in row['rows']]
             batches=self.manifest_rows()
-            states={x['id']:p['state'] for p in reversed(batches) for x in p['items']}
+            states={p.stem:'seed_protected' for p in self.protected.glob('*.json') if ID.fullmatch(p.stem)}
+            states.update({x['id']:p['state'] for p in reversed(batches) for x in p['items']})
             return {'available':True,'busy':self.active is not None,'operations':rows,'batches':batches[offset:offset+20],
                     'batch_count':len(batches),'offset':offset,'job_states':states,'readiness':self.readiness()}
 
@@ -104,6 +106,10 @@ class Service:
                 """,(operation,ident)).fetchone()
         if not row:raise CleanupBlocked('自动释放授权失效、迁移仍在运行或其他任务仍需本地文件；不继续删除')
 
+    def mark_seed_protected(self,ident):
+        if not ID.fullmatch(ident):raise ValueError('任务编号无效')
+        with self.lock:durable_save(self.protected/(ident+'.json'),{'id':ident,'state':'seed_protected'})
+
     def automatic(self,g,m):
         from .gateway import log_safe_failure
         results=[]
@@ -124,7 +130,7 @@ class Service:
             except Exception as exc:
                 log_safe_failure('automatic-release',exc)
                 detail=cleanup_failure(exc)
-                state='blocked'
+                state='seed_protected' if isinstance(exc,SeedProtected) else 'blocked'
                 try:
                     _,_,manifest=load_manifest(self.root,ident)
                     current=manifest.get('state')
@@ -133,6 +139,7 @@ class Service:
                     if state=='cleanup_review':
                         detail+='；检查隔离记录，不自动续删';stop=True
                 except Exception:pass
+                if state=='seed_protected':self.mark_seed_protected(ident)
                 results.append({'id':ident,'state':state,'detail':detail})
         return {'rows':results}
 
@@ -152,7 +159,7 @@ class Service:
         # when the same QB connection/mapping is unavailable.
         from .qb_index import get
         get(g.settings,fresh=True)
-        row.update(total=len(ids),processed=0,released=0,retained=0,reasons={},rows=[])
+        row.update(total=len(ids),processed=0,released=0,retained=0,seed_protected=0,logical_released_bytes=0,observed_free_bytes_delta=0,reasons={},rows=[])
         with self.lock:self.save(row)
         for ident in ids:
             with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
@@ -164,12 +171,16 @@ class Service:
                 authorize()
                 move_batch(g,[ident],self.db,writers_paused=True,playback_confirmed=False,automated=True,batch_id=ident,authorization_check=authorize)
                 authorize()
-                release(g,ident,writers_paused=True,playback_confirmed=False,confirmed=True,automated=True,authorization_check=authorize)
+                result=release(g,ident,writers_paused=True,playback_confirmed=False,confirmed=True,automated=True,authorization_check=authorize)
                 item.update(state='released',detail='已释放；云端保留')
+                if isinstance(result,dict):
+                    row['logical_released_bytes']+=result.get('logical_bytes',0)
+                    row['observed_free_bytes_delta']+=result.get('observed_free_bytes_delta',0)
             except Exception as exc:
                 from .gateway import log_safe_failure
                 log_safe_failure('bulk-release',exc)
                 item['detail']=cleanup_failure(exc)
+                if isinstance(exc,SeedProtected):item['state']='seed_protected'
                 try:
                     _,_,manifest=load_manifest(self.root,ident)
                     state=manifest.get('state')
@@ -179,10 +190,12 @@ class Service:
                 except Exception:pass
             row['rows'].append(item);row['processed']+=1
             if item['state']=='released':row['released']+=1
+            elif item['state']=='seed_protected':
+                self.mark_seed_protected(ident);row['seed_protected']+=1
             else:
                 row['retained']+=1
                 reason=item['detail'];row['reasons'][reason]=row['reasons'].get(reason,0)+1
-            row['detail']=f"已处理 {row['processed']}/{row['total']}；已释放 {row['released']}；保留或待核对 {row['retained']}"
+            row['detail']=f"已处理 {row['processed']}/{row['total']}；已释放 {row['released']}；QB保护 {row['seed_protected']}；其他保留或待核对 {row['retained']}"
             with self.lock:self.save(row)
             if stop:raise CleanupBlocked(row['detail']+'；存在未确认隔离状态，未处理的文件保留')
         return {'rows':row['rows']}

@@ -116,13 +116,13 @@ class JobStore:
                 for a in c.execute("select job_id from auto_release where operation=? and state='sent'",(operation,)).fetchall():
                     ident=a[0];row=result.get(ident,{})
                     state=row.get('state','blocked')
-                    if state not in ('released','isolated','cleanup_review','blocked'):state='blocked'
+                    if state not in ('released','isolated','cleanup_review','blocked','seed_protected'):state='blocked'
                     message=row.get('detail') or detail or '自动释放未确认，请手动检查'
                     c.execute("update auto_release set state=?,detail=? where job_id=?",(state,message,ident))
                     # Only a confirmed completed isolation manifest may produce released.
                     if state=='released':
                         c.execute("update jobs set state='released',detail=?,updated=? where id=? and state in ('verified','isolated','cleanup_review')",(message,time.time(),ident))
-                    elif state in ('isolated','cleanup_review'):
+                    elif state in ('isolated','cleanup_review','seed_protected'):
                         c.execute("update jobs set state=?,detail=?,updated=? where id=? and state='verified'",(state,message,time.time(),ident))
                     else:
                         c.execute("update jobs set detail=detail||'；自动释放：'||? where id=? and state='verified'",(message,ident))
@@ -253,6 +253,8 @@ class JobStore:
                 for ident,state in states.items():
                     if state=='released':
                         c.execute("update jobs set state='released',detail='已确认释放隔离文件',updated=? where id=? and state in ('verified','isolated','cleanup_review')",(time.time(),ident))
+                    elif state=='seed_protected':
+                        c.execute("update jobs set state='seed_protected',detail='已迁移·QB引用保护；本地文件保留，不影响做种',updated=? where id=? and state='verified'",(time.time(),ident))
                     elif state=='isolated':
                         c.execute("update jobs set state='isolated',detail='已隔离，尚未释放空间',updated=? where id=? and state in ('verified','cleanup_review')",(time.time(),ident))
                     elif state=='restored':
@@ -322,7 +324,7 @@ class JobStore:
         with closing(self.db()) as c:
             c.execute('begin')
             counts = {r['state']: r['n'] for r in c.execute('select state,count(*) n from jobs group by state')}
-            groups={'working':ACTIVE,'failed':('blocked','interrupted'),'history':('released','cancelled')}
+            groups={'working':ACTIVE,'failed':('blocked','interrupted'),'history':('released','cancelled','seed_protected')}
             states=groups.get(state,(state,)) if state else ()
             where=' where state in ('+','.join('?' for _ in states)+')' if states else ''
             params=states

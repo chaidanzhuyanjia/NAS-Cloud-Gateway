@@ -136,9 +136,10 @@ class AutoReleaseFileTests(unittest.TestCase):
         row={'id':'a'*24,'local':'movies/a.mkv','cloud':'a.mkv','fp':list(fp),'paths':paths,'strm':['STRM/a.strm'],'bytes':3,'state':'candidate','sha1':sha,'cloud_base':'115-native://123/0','cloud_path':'/115/a.mkv'}
         g=SimpleNamespace(root=root,prefix='/115',ol=SimpleNamespace(base='115-native://123/0',get=lambda _: {'is_dir':False,'size':3,'hash_info':{'sha1':sha}}),settings={'STRM_SCAN_DIR':'STRM'})
         return g,row,p
-    def test_automatic_rejects_hardlink_before_move(self):
+    def test_automatic_rejects_incomplete_hardlink_list_before_move(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();g,row,p=self.fixture(root,True)
+            row['paths']=['movies/a.mkv']
             with patch('app.batch_cleanup.preview',return_value=[row]):
                 with self.assertRaisesRegex(CleanupBlocked,'硬链接'):
                     move_batch(g,[row['id']],root/'db',writers_paused=True,playback_confirmed=False,automated=True,authorization_check=lambda:None)

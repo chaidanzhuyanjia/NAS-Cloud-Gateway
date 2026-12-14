@@ -25,6 +25,25 @@ ID=re.compile(r'^[a-f0-9]{24}$')
 ROOTS=('movies','TV')
 MAX_BULK=5000
 
+class SeedProtected(CleanupBlocked):
+    pass
+
+def valid_cleanup_path(rel, expanded=False):
+    from .gateway import parts
+    from .migration_plan import excluded
+    seg=parts(rel)
+    if not seg or Path(seg[-1]).suffix.lower() not in MEDIA_SUFFIXES:return False
+    if not expanded:return len(seg)>=2 and seg[0] in ROOTS
+    return not any(x.startswith('.') or excluded(x) or x.casefold()=='strm' for x in seg)
+
+def ensure_aliases_unused(db,ident,aliases):
+    if len(aliases)<2:return
+    with closing(sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
+        names=set(aliases)
+        for (local,) in c.execute("select local from jobs where id!=? and state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted','verified','seed_protected')",(ident,)):
+            if local in names:raise CleanupBlocked('另有任务引用同一硬链接，请先处理该任务')
+
+
 def verified_scope(db):
     # Snapshot only the exact verified job IDs; no filesystem or cloud calls.
     with closing(sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
@@ -79,11 +98,11 @@ def check(g,row,roots,qb,*,full_hash=False):
     remote=g.ol.get(cp)
     if remote.get('is_dir') is not False or remote.get('size')!=fp[2] or remote_sha1(remote)!=row['sha1']:
         raise CleanupBlocked('云端SHA-1或大小不符')
-    if references(qb,fp[:2],[target]):raise CleanupBlocked('QB仍引用该文件或路径')
-    before,aliases=locate_all([g.root/x for x in roots],target)
+    if references(qb,fp[:2],[target]):raise SeedProtected('已迁移·QB引用保护，保留本地做种文件')
+    before,aliases=(fp,[target]) if fp[-1]==1 else locate_all([g.root],target)
     if before!=fp:raise CleanupBlocked('本地状态变化')
-    if references(qb,fp[:2],aliases):raise CleanupBlocked('QB仍引用该文件的硬链接或路径')
-    if any(p.suffix.lower() not in MEDIA_SUFFIXES for p in aliases):
+    if references(qb,fp[:2],aliases):raise SeedProtected('已迁移·QB引用保护，保留全部关联硬链接')
+    if any(not valid_cleanup_path(p.relative_to(g.root).as_posix(),True) for p in aliases):
         raise CleanupBlocked('存在非影音硬链接')
     strm=associate(g,row['cloud'],g.settings['STRM_SCAN_DIR'])
     if not strm['complete'] or not strm['matches']:raise CleanupBlocked('未完整确认对应STRM')
@@ -107,6 +126,7 @@ def preview(g,ids,db,*,fresh=False,full_hash=False):
             inode=tuple(item['fp'][:2])
             if inode in seen:raise CleanupBlocked('同inode已有候选项，避免重复移动')
             seen.add(inode);results.append(item)
+        except SeedProtected as exc:results.append({'id':row['id'],'local':row['local'],'state':'seed_protected','detail':str(exc)})
         except CleanupBlocked as exc:results.append({'id':row['id'],'local':row['local'],'state':'blocked','detail':str(exc)})
         except Exception as exc:
             log_safe_failure('batch-cleanup',exc)
@@ -150,6 +170,7 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
     # The CLI must be run with gateway stopped and with no competing writers.
     results=preview(g,ids,db,fresh=True,full_hash=True)
     good=[x for x in results if x['state']=='candidate']
+    if len(results)==1 and results[0]['state']=='seed_protected':raise SeedProtected(results[0]['detail'])
     if not good or len(good)!=len(results):
         reasons=list(dict.fromkeys(x.get('detail','未通过') for x in results if x['state']!='candidate'))[:3]
         raise CleanupBlocked('未移动：'+'；'.join(reasons))
@@ -157,8 +178,8 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
     if automated:
         from .isolation_release import check_ranges
         for item in good:
-            # Unattended deletion must never remove an unselected hardlink.
-            if len(item['paths'])!=1 or item['fp'][-1]!=1:raise CleanupBlocked('存在硬链接，需人工安全清理')
+            if len(set(item['paths']))!=item['fp'][-1] or item['local'] not in item['paths'] or any(not valid_cleanup_path(rel,True) for rel in item['paths']):raise CleanupBlocked('硬链接清单不完整或包含受保护路径')
+            ensure_aliases_unused(db,item['id'],item['paths'])
             src=safe_local(root,item['local']);remote=g.ol.get(item['cloud_path'])
             check_ranges(g,item,remote,src,item['bytes'])
             if fingerprint(src)!=tuple(item['fp']):raise CleanupBlocked('读取期间本地文件变化')
@@ -171,7 +192,7 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
     if folder.exists():raise CleanupBlocked('隔离批次已存在；禁止重复执行')
     private_dir(folder)
     journal=folder/'manifest.json'
-    plan={'version':1,'id':ident,'state':'moving','items':good,'moves':[]}
+    plan={'version':1,'id':ident,'state':'moving','items':good,'moves':[],'expanded_aliases':True}
     for item in good:
         for rel in item['paths']:
             src=safe_local(root,rel)
@@ -218,7 +239,7 @@ def restore(root,ident,*,writers_paused):
     plan['state']='restoring';durable_save(path,plan)
     for move in reversed(plan['moves']):
         rel=move['src'];seg=parts(rel)
-        if len(seg)<2 or seg[0] not in ROOTS or move['dst']!='files/'+rel:raise CleanupBlocked('隔离路径异常')
+        if not valid_cleanup_path(rel,plan.get('expanded_aliases') is True) or move['dst']!='files/'+rel:raise CleanupBlocked('隔离路径异常')
         src=safe_local(root,rel);dst=safe_local(folder,move['dst'])
         expected=tuple(move['fp'])
         if src.exists() and not dst.exists() and fingerprint(src)[:4]==expected[:4]:
@@ -244,7 +265,7 @@ def context(root,db):
     mapped=Path(cfg['QB_MOUNT_PREFIX'])
     if cfg['QB_MOUNT_PREFIX'] and mapped.is_relative_to('/media'):
         cfg['QB_MOUNT_PREFIX']=str(root/mapped.relative_to('/media'))
-    return SimpleNamespace(root=root,prefix=cfg['CLOUD_PREFIX'],ol=NativeCloud(cfg),settings=cfg)
+    return SimpleNamespace(root=root,prefix=cfg['CLOUD_PREFIX'],ol=NativeCloud(cfg),settings=cfg,db=p)
 
 def main():
     p=argparse.ArgumentParser(description='批量核验与可恢复隔离；不会永久删除')

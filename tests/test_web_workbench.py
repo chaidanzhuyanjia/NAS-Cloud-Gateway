@@ -55,6 +55,24 @@ class WorkbenchTests(unittest.TestCase):
                     qb.assert_not_called();move.assert_not_called()
             finally:svc.pool.shutdown()
 
+    def test_seed_protection_is_persistent_and_not_pending(self):
+        from app.batch_cleanup import SeedProtected,verified_scope
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db');ident=s.add('movies/a.mkv','a','rapid');s.claim(ident);s.update(ident,'verified',3,3)
+            svc=Service(root,root/'db',control);op='a'*24;svc.active=op
+            ids,digest=verified_scope(root/'db')
+            try:
+                with patch('app.qb_index.get'),patch('app.web_cleanup_agent.move_batch',side_effect=SeedProtected('保留做种')),patch('app.web_cleanup_agent.release') as unlink:
+                    row={'id':op,'action':'bulk_release','state':'running'}
+                    svc.bulk_release(SimpleNamespace(settings={}),row,{'scope_count':1,'scope_digest':digest})
+                unlink.assert_not_called();self.assertEqual(row['seed_protected'],1);self.assertEqual(row['retained'],0)
+                s.reconcile_cleanup(svc.status()['job_states'])
+                self.assertEqual(s.page(state='history')['rows'][0]['state'],'seed_protected')
+                self.assertEqual(s.page(state='verified')['total'],0)
+                self.assertEqual(verified_scope(root/'db')[0],[])
+            finally:svc.pool.shutdown()
+
     def test_bulk_checks_each_file_and_keeps_failed(self):
         from app.batch_cleanup import verified_scope
         with tempfile.TemporaryDirectory() as t:
