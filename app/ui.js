@@ -1,165 +1,96 @@
 'use strict';
-const $=id=>document.getElementById(id); let source='local',path='',page=1,tab='files',generation=0; const names={files:'文件',jobs:'迁移任务',cleanup:'安全清理',status:'服务状态',settings:'迁移设置'};
-const stages={queued:'排队',hashing:'正在计算文件指纹',uploading:'迁移处理中',verifying:'云端核验',verified:'核验通过 · 待清理',blocked:'阻塞',interrupted:'已中断',cancelled:'已取消',missed:'秒传未命中 · 待处理'};
-function notice(s=''){$('notice').textContent=s}async function api(url,opt={}){const r=await fetch(url,opt);let d=await r.json();if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:'请求失败 '+r.status);return d}const query=(s,p)=>new URLSearchParams({source:s,path:p});function button(s,fn){const b=document.createElement('button');b.textContent=s;b.onclick=fn;return b}function cell(tr,s){const c=tr.insertCell();if(s instanceof Node)c.append(s);else c.textContent=String(s??'—');return c}function fmt(n){if(!Number.isFinite(n))return '—';return n>=1073741824?(n/1073741824).toFixed(2)+' GiB':n>=1048576?(n/1048576).toFixed(1)+' MiB':n+' B'}function error(e){notice(e.message)}
-async function files(){}
-let jobOffset=0,jobGeneration=0;
-async function jobs(){}
-$('jobFilter').onchange=()=>{jobOffset=0;jobs().catch(error)};$('jobPrev').onclick=()=>{jobOffset=Math.max(0,jobOffset-50);jobs().catch(error)};$('jobNext').onclick=()=>{jobOffset+=50;jobs().catch(error)};
-function defs(el,data){el.replaceChildren();for(const [k,v] of Object.entries(data)){let dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=String(v);el.append(dt,dd)}}
-async function status(){const d=await api('/api/status');defs($('statusrows'),{'云端配置':d.cloud_configured?'已填写（非连通验证）':'未配置','普通上传':d.upload_enabled?'已启用（依赖出口验证）':'禁用','自动删除':'禁用','上传限速':d.upload_limit_enabled?(d.gateway_upload_kbps/1000)+' Mbps':'关闭','连接方式':'115原生直连','速率说明':'实际公网流量需实测'})}
-function refresh(){notice();return ({files,jobs,status,settings,cleanup:async()=>{}}[tab])().catch(error)}function show(t){tab=t;window.scrollTo(0,0);$('heading').textContent=names[t];for(const k of Object.keys(names))$(k).hidden=k!==t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.dataset.tab===t);if(t==='jobs')loadMigrationModes();refresh()}for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.tab);$('refresh').onclick=()=>{if(tab==='jobs')loadMigrationModes();return refresh()};for(const s of ['local','cloud'])$(s).onclick=()=>{source=s;path='';page=1;refresh()};$('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');page=1;refresh()};$('prev').onclick=()=>{page=Math.max(1,page-1);refresh()};$('next').onclick=()=>{page++;refresh()};$('submit').onclick=async()=>{notice();try{const rows=$('batch').value.split('\n').filter(s=>s.trim()).map(s=>{let a=s.split('\t');if(a.length!==2||!a[0]||!a[1])throw new Error('每行必须有两个路径，以 Tab 分隔');return {local:a[0],cloud:a[1],mode:$('mode').value}});$('submit').disabled=true;const r=await api('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({jobs:rows})});notice('已加入 '+r.ids.length+' 个任务');await jobs()}catch(e){error(e)}finally{$('submit').disabled=false}};$('inspect').onclick=async()=>{notice();try{const d=await api('/api/cleanup-preview?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('inspection'),{'文件大小':fmt(d.size),'已分配空间（不代表可释放量）':fmt(d.allocated_bytes),'inode':d.inode,'硬链接数':d.hardlinks,'做种检查':d.qb,'是否可删除':'否','原因':d.reason})}catch(e){error(e)}};setInterval(()=>{if(tab==='jobs')jobs().catch(error)},2000);
-
-$('locateLinks').onclick=async()=>{try{const d=await api('/api/diagnostics/links?'+new URLSearchParams({path:$('cleanupPath').value}));defs($('linkInspection'),{'已找到路径':d.paths.join('；')||'无','预期链接数':d.expected,'扫描条目':d.examined,'扫描完整且全部定位':d.all_links_located?'是':'否','扫描中断':d.scan_truncated?'是':'否','扫描错误':d.scan_errors});}catch(e){error(e)}};
-$('probe').onclick=async()=>{try{const d=await api('/api/diagnostics/cloud?'+new URLSearchParams({path:$('cloudProbe').value}));defs($('probeResult'),{'结果':d.detail,'路由':d.route||'未确认','候选域名':d.candidate_host||'—','协议':d.candidate_scheme||'—','额外请求头':d.requires_headers==null?'未检查':d.requires_headers?'需要':'不需要','配置提示':d.trust_candidate?'核实该域名确属云端服务后，可在网关设置中填入可信域名；不自动信任。':'—','目录条目':d.total??'—','文件大小':fmt(d.size),'有明确SHA-1':d.sha1_available==null?'未检查':d.sha1_available?'是':'否'});}catch(e){error(e)}};
-$('matchStrm').onclick=async()=>{try{const d=await api('/api/diagnostics/strm?'+new URLSearchParams({strm:$('strmPath').value,cloud:$('strmCloud').value}));defs($('strmResult'),{'结果':d.detail});}catch(e){error(e)}};
-
-const settingKeys=["CLOUD_PREFIX","CLOUD_HOSTS","EMBY_API_URL","EMBY_API_KEY","EMBY_STRM_PATH_PREFIX","STRM_URL_PREFIX","STRM_SCAN_DIR","PAN115_ACCESS_TOKEN","PAN115_REFRESH_TOKEN","PAN115_ROOT_CID","MP_STRM_ENDPOINT","QB_URL","QB_USERNAME","QB_PASSWORD","QB_PATH_PREFIX","QB_MOUNT_PREFIX"];
-const secretKeys=['QB_PASSWORD','PAN115_ACCESS_TOKEN','PAN115_REFRESH_TOKEN','EMBY_API_KEY'];
-let settingsGeneration=0;
-function renderSettings(d){
-    for(const k of settingKeys){
-        const el=$('cfg_'+k);
-        if(secretKeys.includes(k)){el.value='';el.placeholder=d.values[k+'_SET']?'已设置；留空保留':'尚未设置';}
-        else el.value=d.values[k]??'';
-    }
-    defs($('deploymentSettings'),{'本地媒体根目录':d.media_root,'运行中的任务':d.active_jobs,'上传':d.upload_enabled?'已启用':'未启用','自动删除':'未启用'});
+const $=id=>document.getElementById(id);
+const N=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+const B=(text,fn,cls)=>{const b=N('button',cls,text);b.type='button';b.onclick=fn;return b};
+const q=o=>new URLSearchParams(o);
+async function api(url,method='GET',body){const opt={method};if(method!=='GET'){opt.headers={'Content-Type':'application/json','X-Gateway-Action':'1'};opt.body=JSON.stringify(body??{})}const r=await fetch(url,opt);const d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'操作失败，请检查连接');return d}
+function notice(text='',bad=false){$('notice').hidden=!text;$('notice').textContent=text;$('notice').classList.toggle('error',bad)}
+function fail(e){notice(e.message||'操作未完成',true)}
+const fmt=n=>!Number.isFinite(n)?'—':n>=1099511627776?(n/1099511627776).toFixed(2)+' TiB':n>=1073741824?(n/1073741824).toFixed(2)+' GiB':n>=1048576?(n/1048576).toFixed(1)+' MiB':n>=1024?(n/1024).toFixed(1)+' KiB':n+' B';
+const leaf=p=>String(p).split('/').filter(Boolean).pop()||'根目录';
+function title(p){const n=leaf(p).replace(/\s*\[tmdbid=\d+\]/ig,'');const m=n.match(/^(.+?)[. _-]+((?:19|20)\d{2})[. _-]+(?:(?:2160|1080|720)p|UHD|BluRay|WEB[-.]?DL)(?:[. _-]|$)/i);return m?m[1].replace(/\./g,' ')+' ('+m[2]+')':n}
+function reqId(){return Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('')}
+let tab='migration',cfg=null,limits=null,space=null;
+let sources=new Set(),destination=null,plan=null,planPage=0,selectionPage=0,migrationBusy=false;
+let pickerKind='source',sourcePath='',targetPath='',pickPath='',pickPage=1,localPage=0,pickRows=[],pickTotal=0,pickReady=false,pickGen=0;
+const SIZE=24,JOB_SIZE=24;
+let group='working',jobOffset=0,spaceOffset=0,jobRows=[],selected=new Set(),taskBusy=false,taskLoading=false,taskSignature='',previewId=null,spacePending=null,spaceSignature='';
+const stage={queued:'排队中',hashing:'检查文件',uploading:'迁移中',verifying:'云端核验',verified:'核验通过',missed:'等待上传',blocked:'需处理',interrupted:'已中断',cancelled:'已取消',isolated:'已隔离',released:'已释放',cleanup_review:'需核对'};
+const categories=[['working','正在迁移'],['missed','等待上传'],['verified','待释放空间'],['isolation','隔离区'],['failed','迁移失败'],['history','已完成/取消']];
+const mode=()=>document.querySelector('input[name=mode]:checked').value;
+function go(t){tab=t;for(const k of ['migration','tasks','settings'])$(k).hidden=k!==t;for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.dataset.tab===t);$('heading').textContent={migration:'迁移',tasks:'任务',settings:'设置'}[t];window.scrollTo(0,0);notice();refresh().catch(fail)}
+async function refresh(){if(tab==='migration'){await readConfig();renderMigration()}else if(tab==='tasks')await loadTasks();else await loadSettings()}
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>go(b.dataset.tab);
+$('refresh').onclick=()=>refresh().catch(fail);
+async function readConfig(){cfg=await api('/api/settings');const ready=!!cfg.cloud_identity;$('cloudStatus').textContent=ready?'115 已连接':'115 未连接';$('uploadMode').disabled=!cfg.upload_enabled;$('uploadModeHint').textContent=cfg.upload_enabled?'先秒传，未命中时按上传设置传输。':'在设置中开启普通上传，或选择仅秒传。';return cfg}
+function invalidate(){plan=null;planPage=0;$('planPanel').hidden=true;renderMigration()}
+function renderMigration(){
+ const n=sources.size;$('sourceSummary').textContent=n?'已选 '+n+' 项':'选择影视文件';$('targetSummary').textContent=destination===null?'选择保存位置':(destination||'115 根目录');$('selectionDetails').hidden=!n;$('selectionCount').textContent=n?'('+n+')':'';
+ $('browseSource').disabled=migrationBusy;$('browseTarget').disabled=migrationBusy;
+ $('previewPlan').hidden=!!plan;$('submitPlan').hidden=!plan;
+ const ready=cfg&&cfg.cloud_identity&&n&&destination!==null&&(mode()!=='upload'||cfg.upload_enabled);
+ $('previewPlan').disabled=!ready||migrationBusy;$('submitPlan').disabled=!ready||!plan||migrationBusy;
+ $('migrationHint').textContent=!cfg?.cloud_identity?'请先在设置中确认115授权':!n?'请选择群晖影视':destination===null?'请选择115保存位置':mode()==='upload'&&!cfg.upload_enabled?'请在设置中开启普通上传':plan?'确认后将加入迁移队列':'检查文件及保存位置';
+ renderSelection();
 }
-async function settings(){const n=++settingsGeneration;const [d,a,m]=await Promise.all([api('/api/settings'),api('/api/account'),api('/api/migration/mounts')]);if(n===settingsGeneration&&tab==='settings'){renderSettings(d);$('accountUsername').value=a.username;$('accountPassword').value='';$('mountChoices').replaceChildren();for(const x of m.directories){if(x.readable){const o=document.createElement('option');o.value=x.name;$('mountChoices').append(o)}}readEgress().catch(error)}}
-$('settingsForm').onsubmit=async e=>{
-    e.preventDefault();++settingsGeneration;
-    const b=$('saveSettings');b.disabled=true;notice();
-    try{
-        const patch={};
-        for(const k of settingKeys)patch[k]=$('cfg_'+k).value;
-        const d=await api('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify(patch)});
-        renderSettings(d);readEgress().catch(error);loadMigrationModes();migrationDestination=null;invalidateMigration();renderMigration();notice('配置已保存并生效');
-    }catch(e){error(e)}finally{b.disabled=false}
-};
-$('testSettings').onclick=async()=>{
-    const b=$('testSettings');b.disabled=true;notice();
-    try{const d=await api('/api/diagnostics/cloud');defs($('settingsResult'),{'连接结果':d.detail,'目录条目':d.total??'—'});}
-    catch(e){defs($('settingsResult'),{'连接结果':'未通过'});error(e)}finally{b.disabled=false}
-};
-
-initMigration();
-$('batchCleanup').onclick=async()=>{
-    const b=$('batchCleanup');b.disabled=true;
-    try{
-        if($('jobFilter').value!=='verified')throw new Error('请先筛选已核验任务');
-        const d=await api('/api/jobs/page?'+new URLSearchParams({limit:50,offset:jobOffset,state:'verified'}));
-        if(!d.rows.length)throw new Error('本页没有已核验任务');
-        const r=await api('/api/cleanup-batch-preview',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({ids:d.rows.map(x=>x.id)})});
-        $('batchCleanupResult').textContent=r.rows.map(x=>x.local+' · '+(x.state==='candidate'?'候选 '+x.id:x.detail)).join('\n')+'\n仅候选，不删除；按README使用隔离命令。';
-    }catch(e){error(e)}finally{b.disabled=false}
-};
-show('files');
-
-async function retryUpload(job){
-    const cfg=await api('/api/settings');
-    if(!cfg.upload_enabled||!cfg.cloud_identity){notice('当前直连上传未启用；请先检查连接');return}
-    if(!window.confirm('继续同一文件的迁移？将按当前115账户核验原目标及续传记录，不删除本地文件。'))return;
-    await api('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({jobs:[{local:job.local,cloud:job.cloud,mode:'upload'}]})});notice('已提交继续迁移');await jobs();
+function renderSelection(){const el=$('selectedSources');el.replaceChildren();if(!$('selectionDetails').open)return;const list=[...sources];selectionPage=Math.min(selectionPage,Math.max(0,Math.ceil(list.length/20)-1));for(const p of list.slice(selectionPage*20,selectionPage*20+20)){const row=N('div','selectionLine');row.append(N('span','',title(p)),B('移除',()=>{sources.delete(p);invalidate()}));el.append(row)}if(list.length>20){const pager=N('div','pager');pager.append(B('上一页',()=>{selectionPage=Math.max(0,selectionPage-1);renderSelection()}),N('span','',(selectionPage+1)+' / '+Math.ceil(list.length/20)),B('下一页',()=>{selectionPage=Math.min(Math.ceil(list.length/20)-1,selectionPage+1);renderSelection()}));el.append(pager)}}
+$('selectionDetails').ontoggle=renderSelection;$('clearSources').onclick=()=>{sources.clear();invalidate()};
+for(const m of document.querySelectorAll('input[name=mode]'))m.onchange=invalidate;
+$('includeExtras').onchange=invalidate;
+function choose(p){if(sources.has(p))sources.delete(p);else{if([...sources].some(x=>p.startsWith(x+'/')))return;for(const x of [...sources])if(x.startsWith(p+'/'))sources.delete(x);sources.add(p)}invalidate();renderPicker()}
+function openPicker(k){pickerKind=k;pickPath=k==='source'?sourcePath:targetPath;pickPage=1;localPage=0;$('fileSearch').value='';$('pickerTitle').textContent=k==='source'?'选择群晖影视':'选择115保存位置';$('pickerDone').textContent=k==='source'?'完成选择':'保存到这里';$('pickerSelectPage').hidden=k!=='source';if(!$('picker').open)$('picker').showModal();loadPicker().catch(fail)}
+$('browseSource').onclick=()=>openPicker('source');$('browseTarget').onclick=()=>openPicker('target');$('closePicker').onclick=()=>$('picker').close();
+function visibleFiles(){const s=$('fileSearch').value.toLocaleLowerCase().trim();return pickRows.filter(x=>(pickerKind==='source'||x.is_dir)&&x.name.toLocaleLowerCase().includes(s))}
+function changeFolder(p){pickPath=p;pickPage=1;localPage=0;$('fileSearch').value='';loadPicker().catch(fail)}
+async function loadPicker(){const gen=++pickGen;pickReady=false;pickRows=[];renderPicker();$('pickerPath').textContent=(pickerKind==='source'?'群晖':'115')+' / '+(pickPath||'根目录');$('up').disabled=!pickPath;try{const d=await api('/api/list?'+q({source:pickerKind==='source'?'local':'cloud',path:pickPath,page:pickPage}));if(gen!==pickGen||!$('picker').open)return;pickRows=d.content||[];pickTotal=typeof d.total==='number'?d.total:pickRows.length;pickReady=true;renderPicker()}catch(e){if(gen===pickGen)$('entries').replaceChildren(N('div','empty','目录读取失败，请关闭后重试'));throw e}}
+function renderPicker(){const el=$('entries');el.replaceChildren();const rows=visibleFiles();localPage=Math.min(localPage,Math.max(0,Math.ceil(rows.length/SIZE)-1));const shown=rows.slice(localPage*SIZE,localPage*SIZE+SIZE);for(const x of shown){const p=[pickPath,x.name].filter(Boolean).join('/'),selected=sources.has(p),included=[...sources].some(y=>p.startsWith(y+'/'));const tile=N('div','fileTile'+(pickerKind==='source'&&(selected||included)?' selected':''));const btn=B('',()=>x.is_dir?changeFolder(p):choose(p),'tileMain');btn.title=x.name;btn.append(N('span',x.is_dir?'folderIcon':'documentIcon'),N('span','tileName',title(p)));if(!x.is_dir)btn.append(N('span','tileSize',fmt(x.size)));tile.append(btn);if(pickerKind==='source'){const b=B(selected||included?'✓':'+',()=>choose(p),'tileCheck');b.setAttribute('aria-pressed',String(selected||included));b.setAttribute('aria-label',(selected?'取消选择':'选择')+x.name);b.disabled=included;tile.append(b)}el.append(tile)}if(!shown.length)el.append(N('div','empty',pickReady?'当前页没有符合条件的文件':'正在读取…'));const pages=Math.max(1,Math.ceil(rows.length/SIZE));$('pickerPage').textContent=pickerKind==='source'?rows.length+' 项 · '+(localPage+1)+' / '+pages:'云端第 '+pickPage+' 页 · '+(localPage+1)+' / '+pages;$('prev').disabled=!pickReady||(!localPage&&(pickerKind==='source'||pickPage===1));$('next').disabled=!pickReady||((localPage+1)*SIZE>=rows.length&&(pickerKind==='source'||pickPage*100>=pickTotal));$('pickerSelectPage').disabled=!pickReady||!shown.length;$('pickerSelectPage').textContent=shown.length&&shown.every(x=>sources.has([pickPath,x.name].filter(Boolean).join('/')))?'取消全选':'全选本页';$('pickerCount').textContent=pickerKind==='source'?'已选 '+sources.size+' 项':'保存位置：'+leaf(pickPath);$('pickerDone').disabled=!pickReady}
+$('fileSearch').oninput=()=>{localPage=0;renderPicker()};$('up').onclick=()=>changeFolder(pickPath.split('/').slice(0,-1).join('/'));
+$('prev').onclick=()=>{if(localPage){localPage--;renderPicker()}else if(pickPage>1){pickPage--;loadPicker().catch(fail)}};
+$('next').onclick=()=>{if((localPage+1)*SIZE<visibleFiles().length){localPage++;renderPicker()}else{pickPage++;localPage=0;loadPicker().catch(fail)}};
+$('pickerSelectPage').onclick=()=>{const all=visibleFiles().slice(localPage*SIZE,localPage*SIZE+SIZE).map(x=>[pickPath,x.name].filter(Boolean).join('/'));const remove=all.every(p=>sources.has(p));for(const p of all){if(remove)sources.delete(p);else if(![...sources].some(x=>p.startsWith(x+'/'))){for(const x of [...sources])if(x.startsWith(p+'/'))sources.delete(x);sources.add(p)}}invalidate();renderPicker()};
+$('pickerDone').onclick=()=>{if(!pickReady)return;if(pickerKind==='source')sourcePath=pickPath;else{targetPath=pickPath;destination=pickPath}invalidate();$('picker').close()};
+function planRequest(){return {sources:[...sources],destination,mode:mode(),include_extras:$('includeExtras').checked}}
+function drawPlan(){const el=$('planRows');el.replaceChildren();for(const x of plan.rows.slice(planPage*30,planPage*30+30)){const row=N('div','selectionLine');row.append(N('span','',x.local+' → '+x.cloud),N('span','muted',fmt(x.size)));el.append(row)}$('planPage').textContent=(planPage+1)+' / '+Math.max(1,Math.ceil(plan.rows.length/30));$('planPrev').disabled=planPage===0;$('planNext').disabled=(planPage+1)*30>=plan.rows.length}
+$('planPrev').onclick=()=>{planPage--;drawPlan()};$('planNext').onclick=()=>{planPage++;drawPlan()};
+$('previewPlan').onclick=async()=>{if(migrationBusy)return;migrationBusy=true;renderMigration();try{const request=planRequest();const d=await api('/api/migration/plan','POST',request);if(JSON.stringify(request)!==JSON.stringify(planRequest()))return;plan={...d,request};$('planPanel').hidden=false;$('planSummary').textContent=d.count+' 个文件 · '+fmt(d.logical_bytes)+(d.skipped?' · 跳过 '+d.skipped+' 项':'');drawPlan();$('planPanel').scrollIntoView({block:'nearest'})}catch(e){fail(e)}finally{migrationBusy=false;renderMigration()}};
+$('submitPlan').onclick=async()=>{if(!plan||migrationBusy)return;const data=plan;migrationBusy=true;renderMigration();try{const d=await api('/api/migration/submit','POST',{...data.request,revision:data.revision});sources.clear();invalidate();group='working';jobOffset=0;selected.clear();go('tasks');notice('已加入 '+d.ids.length+' 个迁移任务')}catch(e){invalidate();fail(e)}finally{migrationBusy=false;renderMigration()}};
+function confirmAction(titleText,message,checks=[],danger=false){return new Promise(resolve=>{const dialog=$('confirmDialog'),el=$('confirmItems');$('confirmTitle').textContent=titleText;$('confirmMessage').textContent=message;el.replaceChildren();const fields=checks.map(t=>{const l=N('label','check'),c=N('input');c.type='checkbox';l.append(c,N('span','',t));el.append(l);return c});const ok=$('confirmOk');ok.className=danger?'danger':'primary';ok.textContent=danger?'确认永久释放':'确认';const sync=()=>ok.disabled=!fields.every(c=>c.checked);fields.forEach(c=>c.onchange=sync);sync();let result=false;ok.onclick=()=>{if(!ok.disabled){result=true;dialog.close()}};$('confirmCancel').onclick=()=>dialog.close();dialog.onclose=()=>{dialog.onclose=null;resolve(result)};dialog.showModal()})}
+function setGroup(g){group=g;jobOffset=spaceOffset=0;selected.clear();taskSignature='';spaceSignature='';loadTasks().catch(fail)}
+function drawCategories(counts){const sum=k=>k.reduce((a,x)=>a+(counts[x]||0),0);const nums={working:sum(['queued','hashing','uploading','verifying']),missed:counts.missed||0,verified:counts.verified||0,isolation:sum(['isolated','cleanup_review']),failed:sum(['blocked','interrupted']),history:sum(['released','cancelled'])};const el=$('taskCategories');el.replaceChildren();for(const [k,label] of categories){const b=B('',()=>setGroup(k),'category'+(k===group?' active':''));b.setAttribute('aria-pressed',String(k===group));b.append(N('strong','',String(nums[k])),N('span','',label));el.append(b)}}
+function updateSelection(){const list=jobRows.filter(x=>eligible(x));$('selectPage').checked=!!list.length&&list.every(x=>selected.has(x.id));$('taskSelected').textContent='已选 '+selected.size+' 项';$('taskPrimary').disabled=!selected.size||taskBusy||group==='verified'&&(!space?.available||space?.busy);$('retryRapid').disabled=!selected.size||taskBusy;$('retryVerify').disabled=!selected.size||taskBusy;$('archiveState').disabled=taskBusy}
+function eligible(x){return ['verified','missed','blocked','interrupted','cancelled'].includes(x.state)&&['verified','missed','failed','history'].includes(group)}
+function toggleTask(x){if(selected.has(x.id))selected.delete(x.id);else if(selected.size<50)selected.add(x.id);else{notice('每次最多处理50项',true);return}updateSelection()}
+$('selectPage').onchange=()=>{const rows=jobRows.filter(eligible);if($('selectPage').checked){for(const x of rows){if(selected.size>=50)break;selected.add(x.id)}}else for(const x of rows)selected.delete(x.id);taskSignature='';drawTasks(jobRows);updateSelection()};
+function drawTasks(rows){const el=$('taskRows');el.replaceChildren();for(const x of rows){const card=N('article','taskCard'),top=N('div','taskTop');if(eligible(x)){const c=N('input');c.type='checkbox';c.checked=selected.has(x.id);c.setAttribute('aria-label','选择 '+title(x.local));c.onchange=()=>{toggleTask(x);c.checked=selected.has(x.id)};top.append(c)}const name=N('div','taskName');name.append(N('strong','',title(x.local)),N('small','',x.total?fmt(x.total):leaf(x.cloud)));top.append(name,N('span','taskStatus',stage[x.state]||x.state));card.append(top);if(['hashing','uploading','verifying'].includes(x.state)){const p=N('progress');p.max=100;p.value=x.total?Math.min(100,x.done/x.total*100):0;card.append(p,N('small','muted',Math.round(p.value)+'% · 当前阶段'))}const d=N('details');d.append(N('summary','','详情'),N('div','pathText',x.local+'\n→ '+x.cloud+'\n'+(x.detail||'')));card.append(d);const actions=N('div','toolbar');if(x.state==='queued')actions.append(B('取消',()=>action(async()=>{await api('/api/jobs/'+x.id+'/cancel','POST');notice('已取消')})));if(x.state==='missed')actions.append(B('上传',()=>retry([x.id],'upload')));if(['blocked','interrupted'].includes(x.state))actions.append(B('重试',()=>retry([x.id],'original')),B('仅核验',()=>retry([x.id],'verify')));if(x.state==='verified')actions.append(B('检查清理',()=>startPreview([x.id])));if(actions.children.length)card.append(actions);el.append(card)}if(!rows.length)el.append(N('div','empty','暂无任务'))}
+async function action(fn){if(taskBusy)return;taskBusy=true;updateSelection();try{await fn()}catch(e){fail(e)}finally{taskBusy=false;taskSignature='';await loadTasks().catch(fail)}}
+async function loadTasks(){if(taskLoading)return;taskLoading=true;const current=group,offset=jobOffset,sOffset=spaceOffset;try{const sp=await api('/api/space?'+q({offset:sOffset}));const d=await api('/api/jobs/page?'+q({state:current==='isolation'?'isolated':current,limit:JOB_SIZE,offset}));if(tab!=='tasks'||current!==group||offset!==jobOffset||sOffset!==spaceOffset)return;space=sp;drawCategories(d.counts);$('taskTitle').textContent=categories.find(x=>x[0]===group)[1];$('taskSummary').textContent=group==='isolation'?'隔离不释放空间，确认无误后再永久释放。':group==='verified'?'云端已核验，可进行安全清理。':group==='missed'?'仅秒传未命中的文件，可选择上传。':'共 '+d.total+' 条任务';$('queueActions').hidden=group!=='working';$('queuePause').textContent=d.paused?'继续队列':'暂停队列';$('queuePause').dataset.paused=String(d.paused);$('taskActions').hidden=!['verified','missed','failed','history'].includes(group);$('moreTaskActions').hidden=group==='verified';$('taskPrimary').textContent=group==='verified'?'检查并清理':group==='missed'?'上传所选':group==='failed'?'重试所选':'重新核验';$('archiveState').hidden=!['missed','failed','history'].includes(group);$('taskRows').hidden=group==='isolation';$('taskPager').hidden=group==='isolation';$('spacePanel').hidden=!['isolation','verified'].includes(group);jobRows=d.rows;$('jobPrev').disabled=offset===0;$('jobNext').disabled=offset+JOB_SIZE>=d.total;$('jobPage').textContent=(Math.floor(offset/JOB_SIZE)+1)+' / '+Math.max(1,Math.ceil(d.total/JOB_SIZE));const sig=JSON.stringify([group,d.rows]);if(sig!==taskSignature&&group!=='isolation'){taskSignature=sig;drawTasks(d.rows)}updateSelection();renderSpace()}finally{taskLoading=false}}
+$('jobPrev').onclick=()=>{jobOffset=Math.max(0,jobOffset-JOB_SIZE);loadTasks().catch(fail)};$('jobNext').onclick=()=>{jobOffset+=JOB_SIZE;loadTasks().catch(fail)};
+$('queuePause').onclick=()=>action(async()=>{const paused=$('queuePause').dataset.paused!=='true';await api('/api/jobs/queue','POST',{paused});notice(paused?'当前文件结束后暂停':'队列已恢复')});
+$('cancelQueued').onclick=async()=>{if(await confirmAction('取消排队','当前运行的文件不会被强制中断。'))action(async()=>{const d=await api('/api/jobs/cancel-queued','POST');notice('已取消 '+d.cancelled+' 条')})};
+async function retry(ids,kind){if(!ids.length||taskBusy)return;const labels={upload:'上传',rapid:'重新秒传',verify:'重新核验',original:'按原方式重试'};if(!await confirmAction(labels[kind],'将对选中的 '+ids.length+' 个文件执行'+labels[kind]+'，不会删除本地文件。'))return;action(async()=>{const c=await api('/api/settings');if(kind==='upload'&&!c.upload_enabled)throw Error('请先在设置中开启普通上传');const d=await api('/api/jobs/retry-selected','POST',{ids,mode:kind,expected_base:c.cloud_identity,expected_prefix:c.values.CLOUD_PREFIX});selected.clear();notice('已提交 '+d.ids.length+' 条任务')})}
+$('taskPrimary').onclick=()=>{const ids=[...selected];if(group==='verified')startPreview(ids);else retry(ids,group==='missed'?'upload':group==='failed'?'original':'verify')};
+$('retryRapid').onclick=()=>retry([...selected],'rapid');$('retryVerify').onclick=()=>retry([...selected],'verify');
+$('archiveState').onclick=async()=>{const states=group==='failed'?['blocked','interrupted']:group==='history'?['cancelled']:['missed'];if(!await confirmAction('归档记录','归档当前分类中的可归档记录，保留历史和续传数据，不删除文件。'))return;action(async()=>{for(const state of states)await api('/api/jobs/archive-state','POST',{state});selected.clear();notice('已归档')})};
+const cleanLabels={preview:'安全预检',isolate:'移动到隔离区',restore:'恢复原位置',release:'永久释放空间'};
+const batchLabels={isolated:'已隔离，可恢复',interrupted:'隔离中断，请恢复',moving:'隔离中断，请恢复',restoring:'恢复中断，可继续',restored:'已恢复',released:'已释放',releasing:'释放中断，需核对',release_interrupted:'部分释放，需核对',unknown:'状态不明'};
+async function spaceStart(payload){if(spacePending||taskBusy)return;spacePending={...payload,request_id:reqId()};taskBusy=true;try{const d=await api('/api/space','POST',spacePending);if(payload.action==='preview')previewId=d.id;else {previewId=null;group='isolation';spaceOffset=0;selected.clear()}notice(cleanLabels[payload.action]+'已提交，可在任务页查看进度');spacePending=null}catch(e){fail(e);notice('请求未确认，请刷新任务页查看记录。'+e.message,true);if(payload.action==='preview')previewId=spacePending.request_id;spacePending=null}finally{taskBusy=false;spaceSignature='';taskSignature='';await loadTasks().catch(fail)}}
+function startPreview(ids){if(!ids.length)return;if(!space?.available){notice('清理服务未连接，请在设置中查看状态',true);return}if(space.busy){notice('已有清理操作正在进行',true);return}spaceStart({action:'preview',ids})}
+function renderSpace(){const p=$('spacePanel');if(p.hidden||!space)return;$('spaceStatus').textContent=!space.available?'清理服务未连接。迁移及核验仍可使用。':space.busy?'安全清理正在处理，请勿开始下载或整理。':'清理服务已连接';const sig=JSON.stringify([group,space,previewId]);if(sig===spaceSignature)return;spaceSignature=sig;const ops=$('spaceOperations'),batches=$('spaceBatches');ops.replaceChildren();batches.replaceChildren();if(!space.available)return;
+ const op=space.operations.find(x=>x.id===previewId)||(group==='verified'?space.operations.find(x=>x.action==='preview'):null);if(group==='verified'&&op){const card=N('div','taskCard');card.append(N('strong','',cleanLabels[op.action]+' · '+(op.state==='running'?'处理中':op.state==='complete'?'完成':'未完成')),N('p','muted',op.detail));if(op.rows){const good=op.rows.filter(x=>x.state==='candidate');for(const row of op.rows){const line=N('div','selectionLine');line.append(N('span','',title(row.local)),N('span',row.state==='candidate'?'good':'warn',row.state==='candidate'?'可隔离':row.detail||'未通过'));card.append(line)}const btn=B('隔离通过的 '+good.length+' 项',async()=>{if(await confirmAction('移动到隔离区','将移动通过检查的本地影视，不会永久删除或释放空间。',[ '已通过Emby或115确认这些影视可播放','相关下载、整理和写入已经暂停，并保持暂停直到完成' ]))spaceStart({action:'isolate',ids:good.map(x=>x.id),writers_paused:true,playback_confirmed:true})},'primary');btn.disabled=!good.length||space.busy||taskBusy;card.append(btn)}ops.append(card)}
+ if(group==='isolation'){for(const op of space.operations.filter(x=>x.action!=='preview').slice(0,3)){const card=N('div','taskCard');card.append(N('strong','',cleanLabels[op.action]+' · '+(op.state==='running'?'处理中':op.state==='complete'?'已完成':'未完成')),N('span','muted',op.detail));ops.append(card)}for(const x of space.batches){const card=N('article','taskCard');card.append(N('strong','',batchLabels[x.state]||x.state),N('small','muted',x.items.length+' 个影视 · '+fmt(x.bytes)));const details=N('details');details.append(N('summary','','查看影视'),N('div','batchNames',x.items.map(y=>title(y.local)).join('；')));card.append(details);if(x.state==='released')card.append(N('p','spaceNote','本批次逻辑文件大小 '+fmt(x.bytes)+'；文件系统空闲变化 '+fmt(x.observed_free_bytes_delta)+'（含快照和其他活动影响）'));const actions=N('div','toolbar');if(['isolated','interrupted','moving','restoring'].includes(x.state)){const b=B('恢复',async()=>{if(await confirmAction('恢复原位置','把隔离文件移回原目录，不覆盖已存在文件。',['已暂停相关下载、整理及写入']))spaceStart({action:'restore',batch:x.id,writers_paused:true})});b.disabled=space.busy;actions.append(b)}if(x.state==='isolated'){const b=B('释放空间',async()=>{if(await confirmAction('永久释放空间','将永久删除此批次隔离文件，操作不可撤销；云端文件不会被删除。',['已确认本批次云端影视可正常播放','已暂停相关下载、整理和写入，并保持暂停','已核对这一批次，确认永久删除本地隔离文件'],true))spaceStart({action:'release',batch:x.id,writers_paused:true,playback_confirmed:true,confirmed:true})},'danger');b.disabled=space.busy;actions.append(b)}if(actions.children.length)card.append(actions);batches.append(card)}if(!space.batches.length)batches.append(N('div','empty','隔离区暂无文件'))}
+ $('spacePager').hidden=group!=='isolation';$('spacePrev').disabled=spaceOffset===0;$('spaceNext').disabled=spaceOffset+20>=space.batch_count;$('spacePage').textContent=(Math.floor(spaceOffset/20)+1)+' / '+Math.max(1,Math.ceil(space.batch_count/20));
 }
-async function reverify(job){
-    const cfg=await api('/api/settings');
-    const prefix=cfg.values.CLOUD_PREFIX;
-    const base=cfg.cloud_identity;
-    if(!base){notice('云端账户身份未确认，请先检查115授权');return}
-    if(!window.confirm('按当前云端连接 '+base+' 和云端路径 '+prefix.replace(/\/$/,'')+'/'+job.cloud+' 重新核验？不会上传或删除。'))return;
-    await api('/api/jobs/'+encodeURIComponent(job.id)+'/reverify',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({expected_prefix:prefix,expected_base:base})});
-    notice('已提交新的核验任务');await jobs();
-}
-
-let cleanupGeneration=0;
-function openCleanup(local,cloud){
-    const n=++cleanupGeneration;
-    show('cleanup');cleanupJob=null;$('cleanupPrepare').disabled=true;$('cleanupPath').value=local;$('reviewCloud').value=cloud;
-    for(const id of ['migrationEvidence','reviewResult','playbackResult','inspection','linkInspection'])$(id).replaceChildren();
-    return n;
-}
-async function showEvidence(job){
-    const n=openCleanup(job.local,job.cloud);cleanupJob=job.id;readCleanup().catch(error);
-    const d=await api('/api/jobs/'+encodeURIComponent(job.id)+'/evidence');
-    if(n!==cleanupGeneration||tab!=='cleanup')return;
-    defs($('migrationEvidence'),{'本地文件':d.local,'云端文件':d.cloud,'结果':d.detail,'SHA-1':d.sha1||'—','原核验时间':d.checked_at?new Date(d.checked_at*1000).toLocaleString():'—','可删除':'否'});
-}
-
-$('runReview').onclick=async()=>{
-    const b=$('runReview'),n=++cleanupGeneration;b.disabled=true;notice();$('reviewResult').replaceChildren();
-    try{
-        const d=await api('/api/cleanup-review?'+new URLSearchParams({local:$('cleanupPath').value,cloud:$('reviewCloud').value}));
-        if(n!==cleanupGeneration||tab!=='cleanup')return;
-        defs($('reviewResult'),{'STRM匹配路径':d.strm.matches.join('；')||'未找到路径式匹配','Pickcode核验':d.strm.pickcode_status||'未配置','STRM扫描状态':d.strm.state+(d.strm.complete?' · 完整':' · 未完整'),'硬链接路径':d.links.paths.join('；')||'无','全部链接已定位':d.links.all_links_located?'是':'否','做种检查':d.qb,'已分配块上限（非实测释放量）':fmt(d.potential_bytes),'实际释放空间':'未执行清理','说明':d.detail});
-    }catch(e){error(e)}finally{b.disabled=false}
-};
-
-for(const id of ['cleanupPath','reviewCloud'])$(id).oninput=()=>{cleanupJob=null;$('cleanupPrepare').disabled=true;++cleanupGeneration;for(const output of ['migrationEvidence','reviewResult','playbackResult','inspection','linkInspection'])$(output).replaceChildren()};
-
-$('accountForm').onsubmit=async e=>{
-    e.preventDefault();
-    const b=$('saveAccount');b.disabled=true;notice();
-    try{
-        const d=await api('/api/account',{method:'PUT',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({username:$('accountUsername').value,password:$('accountPassword').value})});
-        $('accountPassword').value='';notice(d.detail+'。关闭当前页面后重新打开；若浏览器仍缓存旧账号，请使用无痕窗口。');
-    }catch(e){error(e)}finally{b.disabled=false}
-};
-
-let limitSaved=null;
-function syncLimit(){
-    const on=$('limitEnabled').checked,mbps=Number($('limitMbps').value);
-    $('limitMbps').disabled=!on||!limitSaved;
-    $('limitHint').textContent=on?(mbps>0?('目标 '+mbps+' Mbps · 约 '+(mbps*125).toLocaleString(undefined,{maximumFractionDigits:3})+' KB/s（含协议余量的目标值）'):'请输入速度上限'):'关闭后，本工具普通上传不再限速。秒传及其他服务不受影响。';
-}
-function renderEgress(d){
-    limitSaved=d;
-    $('limitEnabled').checked=d.enabled;
-    $('limitMbps').value=String(d.configured_kbps/1000);
-    $('limitEnabled').disabled=false;$('saveLimit').disabled=false;
-    syncLimit();
-    $('egressResult').textContent=(d.enabled?'已开启：'+(d.configured_kbps/1000)+' Mbps，文件载荷约 '+d.rate_kib+' KiB/s。':'已关闭限速。')+' '+d.detail;
-}
-async function readEgress(){renderEgress(await api('/api/egress'))}
-$('limitEnabled').onchange=syncLimit;$('limitMbps').oninput=syncLimit;
-$('limitForm').onsubmit=async e=>{
-    e.preventDefault();
-    if(!limitSaved)return;
-    const enabled=$('limitEnabled').checked;
-    const rate=Math.round(Number($('limitMbps').value)*1000);
-    if(!Number.isInteger(rate)||rate<1||rate>1000000){notice('请输入0.001至1000 Mbps');return}
-    if(!enabled&&limitSaved.enabled&&!window.confirm('关闭上传限速？普通上传可能占满宽带上行。'))return;
-    const b=$('saveLimit');b.disabled=true;
-    try{
-        const d=await api('/api/egress',{method:'PUT',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({enabled,rate_kbps:rate})});
-        renderEgress(d);notice('上传限速设置已保存');loadMigrationModes();
-    }catch(err){error(err)}finally{b.disabled=false}
-};
-
-
-$('observePlayback').onclick=async()=>{
-    const b=$('observePlayback'),n=++cleanupGeneration;b.disabled=true;notice();$('playbackResult').replaceChildren();
-    try{const d=await api('/api/diagnostics/playback?'+new URLSearchParams({cloud:$('reviewCloud').value}));if(n!==cleanupGeneration||tab!=='cleanup')return;defs($('playbackResult'),{'观察状态':d.state,'进度增加会话':d.matched_sessions,'播放方式':d.methods.join('；')||'未确认','说明':d.detail});}catch(e){error(e)}finally{b.disabled=false}
-};
-
-let cleanupJob=null,cleanupRecords=[],cleanupAvailable=false,cleanupEnabled=false;
-function renderCleanupRecord(){
-    const d=cleanupRecords.find(x=>x.id===$('cleanupRecord').value);
-    $('cleanupJournal').replaceChildren();$('cleanupConfirm').hidden=true;
-    for(const k of ['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'])$(k).checked=false;
-    $('cleanupExecute').disabled=true;
-    if(!d)return;
-    defs($('cleanupJournal'),{'任务状态':d.state,'本地文件':d.local||'—','云端文件':d.cloud||'—','全部计划路径':(d.paths||[]).join('；')||'待生成','已删除':(d.removed||[]).join('；')||'无已记录删除','剩余':(d.remaining||[]).join('；')||'—','中断时待核对路径':d.pending_path||'—','中断后实际路径状态':(d.observed_paths||[]).map(x=>x.path+' · '+({original_present:'原文件仍存在',replaced:'路径已被替换',missing:'路径不存在',unknown:'无法确认'}[x.state]||x.state)).join('；')||'—','文件系统空闲块变化':d.observed_free_bytes_delta==null?'未测量':String(d.observed_free_bytes_delta)+' B','说明':d.detail});
-}
-async function readCleanup(selectId=null){
-    const d=await api('/api/cleanup/tasks');cleanupAvailable=d.available;cleanupEnabled=d.enabled;cleanupRecords=d.records||[];
-    $('cleanupPrepare').disabled=true;
-    defs($('cleanupAgent'),{'代理':d.available?'已连接':'未连接','生产删除':d.enabled?'宿主机已允许，仍需逐项确认':'未启用'});
-    const sel=$('cleanupRecord'),old=selectId||sel.value;sel.replaceChildren();
-    for(const r of cleanupRecords){const o=document.createElement('option');o.value=r.id;o.textContent=(r.local||r.job)+' · '+r.state;sel.append(o)}
-    if(cleanupRecords.some(r=>r.id===old))sel.value=old;
-    renderCleanupRecord();
-}
-$('cleanupStatus').onclick=()=>readCleanup().catch(error);$('cleanupRecord').onchange=renderCleanupRecord;
-for(const k of ['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'])$(k).onchange=()=>{$('cleanupExecute').disabled=!['cleanupConfirmPaths','cleanupConfirmPlayback','cleanupConfirmWriters'].every(id=>$(id).checked)};
-$('cleanupPrepare').onclick=async()=>{const job=cleanupJob;if(!job)return;$('cleanupPrepare').disabled=true;try{const d=await api('/api/cleanup/tasks/prepare',{method:'POST',headers:{'Content-Type':'application/json','X-Gateway-Action':'1'},body:JSON.stringify({job})});notice('已提交清理预览，使用刷新清理记录查看结果');await readCleanup(d.id)}catch(e){error(e)}finally{$('cleanupPrepare').disabled=!cleanupAvailable||!cleanupJob}};
-$('cleanupExecute').onclick=()=>notice('永久删除入口已退役');
+$('spacePrev').onclick=()=>{spaceOffset=Math.max(0,spaceOffset-20);loadTasks().catch(fail)};$('spaceNext').onclick=()=>{spaceOffset+=20;loadTasks().catch(fail)};
+const advanced=[['CLOUD_PREFIX','云端逻辑根目录'],['CLOUD_HOSTS','可信下载域名'],['STRM_SCAN_DIR','STRM扫描目录'],['MP_STRM_ENDPOINT','MoviePilot播放接口'],['STRM_URL_PREFIX','STRM路径前缀'],['EMBY_API_URL','Emby地址'],['EMBY_API_KEY','Emby API Key',true],['EMBY_STRM_PATH_PREFIX','Emby媒体目录'],['QB_URL','qBittorrent地址'],['QB_USERNAME','qBittorrent用户名'],['QB_PASSWORD','qBittorrent密码',true],['QB_PATH_PREFIX','下载器目录'],['QB_MOUNT_PREFIX','工具中的对应目录']];
+for(const [k,label,secret] of advanced){const l=N('label','',label),i=N('input');i.id='cfg_'+k;i.type=secret?'password':'text';i.autocomplete=secret?'new-password':'off';l.append(i);$('advancedFields').append(l)}
+async function loadSettings(){const [c,l,a,s]=await Promise.all([api('/api/settings'),api('/api/egress'),api('/api/account'),api('/api/space')]);if(tab!=='settings')return;cfg=c;limits=l;space=s;$('accountStatus').textContent=c.cloud_identity?'115 已连接 · 授权自动续期':c.values.PAN115_ACCESS_TOKEN_SET?'授权已保存，连接未确认':'尚未授权';$('rootCid').value=c.values.PAN115_ROOT_CID||'0';$('accountUsername').value=a.username;for(const [k,_,secret] of advanced){const i=$('cfg_'+k);i.value=secret?'':c.values[k]||'';if(secret)i.placeholder=c.values[k+'_SET']?'已保存，留空保留':'未设置'}$('allowUpload').checked=l.upload_allowed;$('limitEnabled').checked=l.enabled;$('limitMbps').value=l.configured_kbps/1000;$('saveLimit').disabled=false;limitHint();$('cleanupConnection').textContent=s.available?'清理服务已连接':'未连接清理服务（迁移仍可使用）'}
+function limitHint(){$('limitMbps').disabled=!$('limitEnabled').checked;$('limitHint').textContent=$('limitEnabled').checked?'目标 '+$('limitMbps').value+' Mbps，实际公网总速率以实测为准。':'关闭限速，普通上传可能占满上行带宽。'}
+$('limitEnabled').onchange=limitHint;$('limitMbps').oninput=limitHint;$('limitForm').onsubmit=async e=>{e.preventDefault();if(!limits)return;const enabled=$('limitEnabled').checked,allow=$('allowUpload').checked,rate=Math.round(Number($('limitMbps').value)*1000);if(!enabled&&allow&&!await confirmAction('不限速上传','普通上传可能占用全部上行带宽。'))return;try{const d=await api('/api/egress','PUT',{enabled,allow_upload:allow,rate_kbps:rate});limits=d;notice('上传设置已保存，下一个文件生效');limitHint()}catch(e){fail(e)}};
+$('editAuth').onclick=()=>{$('authForm').hidden=false};$('cancelAuth').onclick=()=>{$('authForm').hidden=true;$('accessToken').value=$('refreshToken').value=''};
+$('authForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/settings','PUT',{PAN115_ACCESS_TOKEN:$('accessToken').value,PAN115_REFRESH_TOKEN:$('refreshToken').value,PAN115_ROOT_CID:$('rootCid').value});$('accessToken').value=$('refreshToken').value='';$('authForm').hidden=true;destination=null;invalidate();await loadSettings();notice('授权设置已保存')}catch(e){fail(e)}};
+$('advancedForm').onsubmit=async e=>{e.preventDefault();try{const data={};for(const [k] of advanced)data[k]=$('cfg_'+k).value;await api('/api/settings','PUT',data);destination=null;invalidate();await loadSettings();notice('连接配置已保存')}catch(e){fail(e)}};
+$('testSettings').onclick=async()=>{try{await api('/api/diagnostics/cloud');notice('115连接正常');await loadSettings()}catch(e){fail(e)}};
+$('checkServices').onclick=async()=>{try{const [m,s]=await Promise.all([api('/api/migration/mounts'),api('/api/space')]);const dirs=m.directories||[];$('serviceSummary').textContent='本地目录：'+(dirs.length?dirs.map(x=>x.name+(x.readable?' 可读取':' 无法读取')).join('、'):'未发现目录')+'。'+(s.available?'清理服务正常。':'清理服务未连接。')}catch(e){fail(e)}};
+$('accountForm').onsubmit=async e=>{e.preventDefault();try{const d=await api('/api/account','PUT',{username:$('accountUsername').value,password:$('accountPassword').value});$('accountPassword').value='';notice(d.detail)}catch(e){fail(e)}};
+setInterval(()=>{if(tab==='tasks')loadTasks().catch(fail)},3500);
+go('migration');

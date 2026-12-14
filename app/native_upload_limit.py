@@ -17,7 +17,7 @@ def report(g):
             'rate_kib':None if rate is None else round(rate/1024,2),
             'rate_kbps':None if rate is None else round(rate*8/1000,2),
             'upload_allowed':g.allow_upload,'scope':'115-direct',
-            'detail':'保存后下一次开始的文件上传生效；当前正在上传的文件沿用原设置。'}
+            'detail':'下一次开始上传的文件生效；当前上传不被强制中断。'}
 
 def install(app,auth,mutation):
     router=APIRouter(prefix='/api/egress',dependencies=[Depends(auth)])

@@ -29,9 +29,14 @@ class Action(BaseModel):
 def install(app,auth,mutation):
     router=APIRouter(prefix='/api/space',dependencies=[Depends(auth)])
     @router.get('')
-    def status():
-        try:return call({'action':'status'})
-        except (OSError,ValueError):return {'available':False,'busy':False,'operations':[],'batches':[],'protected_job_ids':[]}
+    def status(req:Request,offset:int=0):
+        if not 0<=offset<=1000000:raise ValueError('分页参数异常')
+        try:
+            result=call({'action':'status','offset':offset})
+            if not result.get('busy'):
+                req.app.state.g.store.reconcile_cleanup(result.get('job_states',{}))
+            return result
+        except (OSError,ValueError):return {'available':False,'busy':False,'operations':[],'batches':[],'batch_count':0,'job_states':{}}
     @router.post('',dependencies=[Depends(mutation)],status_code=202)
     def start(req:Request,data:Action):
         m={'action':data.action,'id':data.request_id}

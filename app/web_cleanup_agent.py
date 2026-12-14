@@ -48,15 +48,16 @@ class Service:
             except Exception:rows.append({'id':folder.name,'state':'unknown','items':[],'bytes':0,'updated':0})
         return sorted(rows,key=lambda x:x['updated'],reverse=True)
 
-    def status(self):
+    def status(self,offset=0):
         with self.lock:
             recent=sorted(self.records.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:10]
             rows=[json.loads(p.read_text()) for p in recent]
             for row in rows:
                 if 'rows' in row:row['rows']=[{k:v for k,v in x.items() if k in ('id','local','cloud','bytes','state','detail')} for x in row['rows']]
             batches=self.manifest_rows()
-            return {'available':True,'busy':self.active is not None,'operations':rows,'batches':batches[:50],
-                    'batch_count':len(batches),'protected_job_ids':list({x['id'] for p in batches if p['state']!='restored' for x in p['items']})}
+            states={x['id']:p['state'] for p in reversed(batches) for x in p['items']}
+            return {'available':True,'busy':self.active is not None,'operations':rows,'batches':batches[offset:offset+20],
+                    'batch_count':len(batches),'offset':offset,'job_states':states}
 
     def require_idle(self):
         with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
@@ -106,7 +107,10 @@ class Service:
 
     def dispatch(self,m):
         if not isinstance(m,dict):raise ValueError('请求格式异常')
-        if m=={'action':'status'}:return self.status()
+        if m.get('action')=='status' and set(m)<= {'action','offset'}:
+            offset=m.get('offset',0)
+            if type(offset) is not int or not 0<=offset<=1000000:raise ValueError('分页参数异常')
+            return self.status(offset)
         return self.start(m)
 
 class Handler(socketserver.StreamRequestHandler):

@@ -121,6 +121,31 @@ class JobStore:
         if len(rows)>MAX_BATCH:raise ValueError('超过批量重试上限，请分批处理')
         return [dict(x) for x in rows]
 
+    def selected_retry(self,ids,mode):
+        if not ids or len(ids)>50 or len(set(ids))!=len(ids):raise ValueError('请选择不同任务')
+        with closing(self.db()) as c:
+            rows=[]
+            for ident in ids:
+                row=c.execute('select * from jobs where id=?',(ident,)).fetchone()
+                if row is None or row['state'] not in ('missed','blocked','interrupted','cancelled','verified'):raise ValueError('任务状态已变化，请刷新')
+                if row['state']=='verified' and mode!='verify':raise ValueError('已核验任务只允许重新核验')
+                for table in ('jobs','jobs_archive'):
+                    if c.execute('select 1 from '+table+' where cloud=? and (updated>? or (updated=? and id>?)) limit 1',(row['cloud'],row['updated'],row['updated'],row['id'])).fetchone():raise ValueError('存在更新的目标任务，请选择最新记录')
+                rows.append(dict(row))
+            return rows
+
+    def reconcile_cleanup(self,states):
+        with closing(self.db()) as c:
+            for ident,state in states.items():
+                if state=='released':
+                    c.execute("update jobs set state='released',detail='已确认释放隔离文件',updated=? where id=? and state in ('verified','isolated','cleanup_review')",(time.time(),ident))
+                elif state=='isolated':
+                    c.execute("update jobs set state='isolated',detail='已隔离，尚未释放空间',updated=? where id=? and state in ('verified','cleanup_review')",(time.time(),ident))
+                elif state=='restored':
+                    c.execute("update jobs set state='blocked',detail='已恢复到原目录，请重新核验',updated=? where id=? and state in ('isolated','cleanup_review','verified')",(time.time(),ident))
+                else:
+                    c.execute("update jobs set state='cleanup_review',detail='清理状态需核对；请在隔离区处理',updated=? where id=? and state in ('verified','isolated')",(time.time(),ident))
+
     def clear_records(self,state):
         if state not in ('cancelled','blocked','interrupted','missed'):
             raise ValueError('只能归档非活动且未核验的记录')
@@ -154,7 +179,7 @@ class JobStore:
         with closing(self.db()) as c:
             c.execute('begin')
             counts = {r['state']: r['n'] for r in c.execute('select state,count(*) n from jobs group by state')}
-            groups={'working':ACTIVE,'failed':('blocked','interrupted'),'history':('cancelled',)}
+            groups={'working':ACTIVE,'failed':('blocked','interrupted'),'history':('released','cancelled')}
             states=groups.get(state,(state,)) if state else ()
             where=' where state in ('+','.join('?' for _ in states)+')' if states else ''
             params=states

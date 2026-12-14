@@ -263,8 +263,6 @@ def health(): return {'status':'ok'}
 def home(): return HTMLResponse(Path(__file__).with_name('index.html').read_text())
 @app.get('/ui.js',dependencies=[Depends(auth)])
 def script(): return FileResponse(Path(__file__).with_name('ui.js'),media_type='application/javascript')
-@app.get('/migration-ui.js',dependencies=[Depends(auth)])
-def migration_script(): return FileResponse(Path(__file__).with_name('migration-ui.js'),media_type='application/javascript')
 @app.get('/ui.css',dependencies=[Depends(auth)])
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
 @app.get('/api/status',dependencies=[Depends(auth)])
@@ -313,6 +311,21 @@ def retry_state(req:Request,b:RetryBatch):
         rows=g.store.retry_rows(b.state)
         jobs=[Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows]
         return {'ids':g.submit(jobs) if jobs else []}
+
+class SelectedRetry(BaseModel):
+    ids: list[str] = Field(min_length=1,max_length=50)
+    mode: str
+    expected_prefix: str
+    expected_base: str
+
+@app.post('/api/jobs/retry-selected',dependencies=[Depends(auth),Depends(mutation)],status_code=202)
+def retry_selected(req:Request,b:SelectedRetry):
+    with req.app.state.config_lock:
+        g=req.app.state.g
+        if b.expected_base!=g.ol.base or b.expected_prefix!=g.prefix:raise HTTPException(409,'115账户已变化，请重新确认')
+        if b.mode not in ('rapid','upload','verify','original'):raise ValueError('请选择重试方式')
+        rows=g.store.selected_retry(b.ids,b.mode)
+        return {'ids':g.submit([Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows])}
 
 class ArchiveRequest(BaseModel):
     state: str
