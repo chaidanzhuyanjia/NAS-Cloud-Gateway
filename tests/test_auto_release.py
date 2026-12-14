@@ -30,6 +30,39 @@ class AutoReleaseIntentTests(unittest.TestCase):
             JobStore(path)
             self.assertEqual(s.auto_summary(session),{'interrupted':1,'skipped':2})
             self.assertEqual(s.next_auto_release(session,'d'*24),[])
+    def test_incremental_release_keeps_future_intents_and_source_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=JobStore(Path(tmp)/'db');session='a'*24
+            a,b,c=s.add_many([('same','a','rapid'),('same','b','rapid'),('other','c','rapid')],auto_session=session)
+            s.claim(a);s.update(a,'verified')
+            self.assertEqual(s.next_auto_release(session,'b'*24,incremental=True),[])
+            self.assertEqual(s.auto_summary(session),{'pending':3})
+            s.claim(c);s.update(c,'verifying')
+            self.assertEqual(s.next_auto_release(session,'c'*24,incremental=True),[])
+            s.verified_transfer(c,3,'ok')
+            self.assertEqual(s.next_auto_release(session,'d'*24,incremental=True),[c])
+            self.assertEqual(s.auto_summary(session),{'pending':2,'sent':1})
+            s.claim(b);s.update(b,'missed')
+            self.assertEqual(s.next_auto_release(session,'e'*24),[])
+            self.assertEqual(s.auto_summary(session),{'blocked':1,'sent':1,'skipped':1})
+
+    def test_agent_only_allows_queued_jobs_for_auto_and_rechecks_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db');session='a'*24;op='b'*24
+            a=s.add_many([('a','a','rapid')],auto_session=session)[0]
+            s.claim(a);s.update(a,'verified')
+            self.assertEqual(s.next_auto_release(session,op,incremental=True),[a])
+            svc=Service(root,root/'db',control)
+            try:
+                other=s.add('a','b','rapid')
+                svc.require_idle(allow_queued=True)
+                with self.assertRaises(CleanupBlocked):svc.require_idle()
+                with self.assertRaises(CleanupBlocked):svc.check_one_auto_intent(op,a)
+                s.cancel(other)
+                svc.check_one_auto_intent(op,a)
+            finally:svc.pool.shutdown()
+
     def test_duplicate_only_authorization_is_not_general_release(self):
         with tempfile.TemporaryDirectory() as tmp:
             s=JobStore(Path(tmp)/'db');session='a'*24;op='b'*24

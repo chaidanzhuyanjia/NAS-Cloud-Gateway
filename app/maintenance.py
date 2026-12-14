@@ -4,7 +4,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 @contextmanager
-def maintenance_lock(db, *, exclusive=False, create=False):
+def maintenance_lock(db, *, exclusive=False, create=False, wait=False):
     if os.name!='posix':
         if exclusive:raise ValueError('清理服务仅支持Linux')
         yield
@@ -13,7 +13,7 @@ def maintenance_lock(db, *, exclusive=False, create=False):
     path=Path(db).with_name('maintenance.lock')
     fd=os.open(path,(os.O_CREAT|os.O_RDWR if create else os.O_RDONLY)|os.O_NOFOLLOW,0o600)
     try:
-        try:fcntl.flock(fd,(fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)|fcntl.LOCK_NB)
+        try:fcntl.flock(fd,(fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)|(0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:raise ValueError('正在进行安全清理，请等待完成') from None
         yield
     finally:os.close(fd)

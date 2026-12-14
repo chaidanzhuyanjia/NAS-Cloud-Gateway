@@ -139,15 +139,23 @@ class Gateway:
             if auto_duplicate and not auto_release:kwargs['duplicate_only']=True
             ids=self.store.add_many(((j.local,j.cloud,j.mode) for j in normalized),**kwargs)
             for i,j in zip(ids,normalized):
-                self.pool.submit(self.run,i,j)
+                self.pool.submit(self.run_scheduled,i,j)
             if auto_release or auto_duplicate or self.store.auto_summary(self.auto_session).get('pending'):self.pool.submit(self.drain_auto_release)
         return ids
-    def drain_auto_release(self):
-        # Same serial executor as migration; no work is replayed after a restart.
+    def run_scheduled(self,i,j):
+        # Hold the shared lock for actual migration, not only submission.
+        # If a cleanup response was lost, wait for the agent's exclusive lock.
+        with maintenance_lock(self.store.path,create=True,wait=True):
+            self.run(i,j)
+        if not self.stopping and not self.store.paused():
+            self.drain_auto_release(incremental=True)
+
+    def drain_auto_release(self,*,incremental=False):
+        # Same serial executor as migration. No automatic replay after restart.
         from .web_cleanup import call
         while not self.stopping:
             operation=secrets.token_hex(12)
-            ids=self.store.next_auto_release(self.auto_session,operation)
+            ids=self.store.next_auto_release(self.auto_session,operation,incremental=incremental)
             if not ids:return
             try:
                 row=call({'action':'auto_release','id':operation,'ids':ids})
@@ -156,6 +164,7 @@ class Gateway:
                     row=call({'action':'operation','id':operation})
                 if self.stopping:return
                 self.store.finish_auto_release(operation,row.get('rows',[]),row.get('detail','自动释放未确认'))
+                if incremental:return
             except Exception as exc:
                 log_safe_failure('auto-release',exc)
                 self.store.finish_auto_release(operation,[],'清理服务未确认结果；请检查隔离区，不自动重试')

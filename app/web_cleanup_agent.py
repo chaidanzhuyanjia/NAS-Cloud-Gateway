@@ -80,9 +80,10 @@ class Service:
             return {'available':True,'busy':self.active is not None,'operations':rows,'batches':batches[offset:offset+20],
                     'batch_count':len(batches),'offset':offset,'job_states':states,'readiness':self.readiness()}
 
-    def require_idle(self):
+    def require_idle(self,*,allow_queued=False):
         with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
-            n=c.execute("select count(*) from jobs where state in ('queued','hashing','uploading','verifying')").fetchone()[0]
+            states=('hashing','uploading','verifying') if allow_queued else ('queued','hashing','uploading','verifying')
+            n=c.execute('select count(*) from jobs where state in ('+','.join('?' for _ in states)+')',states).fetchone()[0]
         if n:raise CleanupBlocked('请先让迁移任务结束，或取消剩余排队任务')
 
     def check_auto_intents(self,m):
@@ -94,8 +95,13 @@ class Service:
 
     def check_one_auto_intent(self,operation,ident):
         with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
-            row=c.execute("select 1 from auto_release a join jobs j on j.id=a.job_id where a.operation=? and a.job_id=? and a.state='sent' and j.state='verified' and j.mode in ('rapid','upload')",(operation,ident)).fetchone()
-        if not row:raise CleanupBlocked('本次自动释放授权已失效；不继续删除')
+            row=c.execute("""select 1 from auto_release a join jobs j on j.id=a.job_id
+                where a.operation=? and a.job_id=? and a.state='sent' and j.state='verified' and j.mode in ('rapid','upload')
+                and not exists(select 1 from jobs other where other.local=j.local and other.id!=j.id
+                    and other.state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted'))
+                and not exists(select 1 from jobs where state in ('hashing','uploading','verifying'))
+                """,(operation,ident)).fetchone()
+        if not row:raise CleanupBlocked('自动释放授权失效、迁移仍在运行或其他任务仍需本地文件；不继续删除')
 
     def automatic(self,g,m):
         from .gateway import log_safe_failure
@@ -155,7 +161,7 @@ class Service:
         from .gateway import log_safe_failure
         try:
             with maintenance_lock(self.db,exclusive=True):
-                self.require_idle();action=row['action']
+                action=row['action'];self.require_idle(allow_queued=action=='auto_release')
                 if action=='restore':result=restore(self.root,m['batch'],writers_paused=True)
                 else:
                     g=context(self.root,self.db)

@@ -76,21 +76,33 @@ class JobStore:
                 raise
         return ids
 
-    def next_auto_release(self,session,operation):
-        # Called only by the live migration worker, after the queue drains.
+    def next_auto_release(self,session,operation,*,incremental=False):
+        # Only between actual file transfers, never while a file is in flight.
         with closing(self.db()) as c:
             c.execute('begin immediate')
             try:
-                if c.execute("select 1 from jobs where state in ('queued','hashing','uploading','verifying') limit 1").fetchone() or c.execute('select paused from queue_control where id=1').fetchone()[0]:
+                running=c.execute("select 1 from jobs where state in ('hashing','uploading','verifying') limit 1").fetchone()
+                queued=c.execute("select 1 from jobs where state='queued' limit 1").fetchone()
+                if running or (queued and not incremental) or c.execute('select paused from queue_control where id=1').fetchone()[0]:
                     c.rollback();return []
+                # Do not discard authorizations belonging to still-queued files.
                 c.execute("""update auto_release set state='skipped',detail='迁移未成功或记录已取消'
-                    where session=? and state='pending' and not exists(select 1 from jobs j where j.id=auto_release.job_id and j.state='verified')""",(session,))
-                # A duplicate-only authorization must have been promoted
-                # atomically by verified_transfer. Never infer it from a generic
-                # verified job or from a previous run.
-                c.execute("update auto_release set state='skipped',detail='未确认目标已有相同影片' where session=? and state='pending_duplicate'",(session,))
+                    where session=? and state='pending' and not exists(select 1 from jobs j where j.id=auto_release.job_id and j.state in ('queued','hashing','uploading','verifying','verified'))""",(session,))
+                c.execute("""update auto_release set state='skipped',detail='未确认目标已有相同影片'
+                    where session=? and state='pending_duplicate' and not exists(select 1 from jobs j where j.id=auto_release.job_id and j.state in ('queued','hashing','uploading','verifying'))""",(session,))
+                # Another unfinished/retryable job may still need this source.
+                # Hardlink aliases are separately rejected by the cleanup agent.
+                conflict="""exists(select 1 from jobs other where other.local=j.local and other.id!=j.id
+                    and other.state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted'))"""
                 ids=[x[0] for x in c.execute("""select a.job_id from auto_release a join jobs j on j.id=a.job_id
-                    where a.session=? and a.state='pending' and j.state='verified' order by j.updated,j.id limit 24""",(session,))]
+                    where a.session=? and a.state='pending' and j.state='verified' and not """+conflict+
+                    " order by j.updated,j.id limit ?",(session,1 if incremental else 24))]
+                if not queued and not ids:
+                    held=[x[0] for x in c.execute("""select a.job_id from auto_release a join jobs j on j.id=a.job_id
+                        where a.session=? and a.state='pending' and j.state='verified' and """+conflict,(session,))]
+                    for ident in held:
+                        c.execute("update auto_release set state='blocked',detail='其他未完成任务仍需同一本地文件' where job_id=?",(ident,))
+                        c.execute("update jobs set detail=detail||'；自动释放：其他未完成任务仍需同一本地文件' where id=? and state='verified'",(ident,))
                 c.executemany("update auto_release set state='sent',operation=? where job_id=?",[(operation,x) for x in ids])
                 c.commit();return ids
             except BaseException:
