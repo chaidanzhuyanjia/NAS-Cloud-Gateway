@@ -36,8 +36,9 @@ class JobStore:
     def add(self, local, cloud, mode):
         return self.add_many([(local, cloud, mode)])[0]
 
-    def add_many(self, entries):
+    def add_many(self, entries, *, replaces=()):
         entries = list(entries)
+        replaces=tuple(replaces)
         if not 1 <= len(entries) <= MAX_BATCH:
             raise ValueError(f'每批支持1至{MAX_BATCH}个文件；未提交任务')
         targets = [cloud for _, cloud, _ in entries]
@@ -53,6 +54,16 @@ class JobStore:
                     raise ValueError('运行及排队任务容量不足；未提交任务')
                 if set(targets).intersection(r['cloud'] for r in active):
                     raise ValueError('目标已有排队或运行任务；未提交任务')
+                # Archive selected failed attempts only when their replacements
+                # can be queued in the same transaction. Keep evidence/checkpoints.
+                if len(set(replaces))!=len(replaces):raise ValueError('重试记录重复')
+                target_pairs={(local,cloud) for local,cloud,_ in entries}
+                for ident in replaces:
+                    old=c.execute('select * from jobs where id=?',(ident,)).fetchone()
+                    if old is None or old['state'] not in ('blocked','interrupted','missed','cancelled') or (old['local'],old['cloud']) not in target_pairs:
+                        raise ValueError('原重试记录已变化，请刷新')
+                    c.execute('insert into jobs_archive select * from jobs where id=?',(ident,))
+                    c.execute('delete from jobs where id=?',(ident,))
                 c.executemany('insert into jobs values(?,?,?,?,?,?,?,?,?)', [(i, local, cloud, mode, 'queued', 0, 0, '', now) for i, (local, cloud, mode) in zip(ids, entries)])
                 c.commit()
             except BaseException:

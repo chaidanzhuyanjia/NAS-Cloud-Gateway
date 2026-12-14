@@ -19,3 +19,5 @@
 .deleteText{color:#a72d3a}
 #detailBody .pathText{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:720px){#taskRows{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.taskTileMain{min-height:100px}.taskTileTitle{font-size:13px}.actionBar{position:sticky;bottom:calc(68px + env(safe-area-inset-bottom));z-index:5;background:#f5f6f8;padding:10px 0}.actionBar .primary{margin:0}main{padding-bottom:calc(108px + env(safe-area-inset-bottom))}}
+
+#taskActions #archiveState{font-size:12px}#taskActions #deleteQuick{font-size:12px}

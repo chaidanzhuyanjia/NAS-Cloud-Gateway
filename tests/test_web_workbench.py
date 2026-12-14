@@ -112,3 +112,17 @@ class TaskRemovalTests(unittest.TestCase):
             s=JobStore(Path(t)/'jobs.db')
             for args in ({},{'group':'verified'},{'ids':[]},{'ids':['a'*24],'group':'failed'}):
                 with self.assertRaises(ValueError):s.remove_records(**args)
+
+    def test_retry_replaces_old_failed_record_atomically(self):
+        with tempfile.TemporaryDirectory() as t:
+            s=JobStore(Path(t)/'jobs.db')
+            a=s.add('a','a','rapid');s.claim(a);s.update(a,'blocked')
+            b=s.add('b','b','rapid')
+            with self.assertRaises(ValueError):s.add_many([('a','a','rapid'),('b','b','rapid')],replaces=[a])
+            self.assertEqual(s.page(state='failed')['total'],1)
+            new=s.add_many([('a','a','rapid')],replaces=[a])
+            self.assertEqual(s.page(state='failed')['total'],0)
+            self.assertEqual(s.page(state='working')['total'],2)
+            self.assertNotEqual(new,[a])
+            from contextlib import closing
+            with closing(s.db()) as c:self.assertEqual(c.execute('select count(*) from jobs_archive where id=?',(a,)).fetchone()[0],1)

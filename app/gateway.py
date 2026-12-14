@@ -113,10 +113,10 @@ class Gateway:
         return self.allow_upload and (self.egress_check is None or self.egress_check())
     def require_upload(self):
         if not self.upload_enabled(): raise ValueError('普通上传未启用：请核实当前115连接及限速配置')
-    def submit(self,jobs):
+    def submit(self,jobs,*,replaces=()):
         with maintenance_lock(self.store.path,create=True):
-            return self._submit(jobs)
-    def _submit(self,jobs):
+            return self._submit(jobs,replaces=replaces)
+    def _submit(self,jobs,*,replaces=()):
         if any(j.mode=='upload' for j in jobs): self.require_upload()
         for j in jobs:
             if j.mode not in ('verify','upload','rapid'): raise ValueError('未知任务')
@@ -125,7 +125,7 @@ class Gateway:
             if not parts(j.cloud): raise ValueError('云端文件路径不能为空')
         normalized=[Job(local='/'.join(parts(j.local)),cloud='/'.join(parts(j.cloud)),mode=j.mode) for j in jobs]
         with self.lock:
-            ids=self.store.add_many((j.local,j.cloud,j.mode) for j in normalized)
+            ids=self.store.add_many(((j.local,j.cloud,j.mode) for j in normalized),replaces=replaces) if replaces else self.store.add_many((j.local,j.cloud,j.mode) for j in normalized)
             for i,j in zip(ids,normalized):
                 self.pool.submit(self.run,i,j)
         return ids
@@ -147,10 +147,13 @@ class Gateway:
                 if not self.store.is_queued(i):return
                 self.queue_condition.wait(timeout=1)
             if self.stopping or not self.store.claim(i):return
+        size=0;last_done=0;transfer_error=None
         try:
             p=safe_local(self.root,j.local); fp=fingerprint(p); size=fp[2]; cp=cloudpath(self.prefix,j.cloud)
             last=[0.0]
             def progress(state,n):
+                nonlocal last_done
+                last_done=n
                 t=time.monotonic()
                 if t-last[0]>=0.5 or n==size: self.store.update(i,state,n,size); last[0]=t
             if j.mode=='upload':self.require_upload()
@@ -172,6 +175,7 @@ class Gateway:
                     outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
                 except (httpx.HTTPError,ValueError,OSError) as exc:
                     log_safe_failure('transfer',exc)
+                    transfer_error=str(exc) if type(exc) is ValueError else '上传连接或文件读取失败'
                     outcome='直连上传未确认，重新查询目标（不自动重传）'
             self.store.update(i,'verifying',0,size)
             d=self.ol.confirm(cp,size,h) if getattr(self.ol,'direct',False) is True and j.mode!='verify' else self.ol.get(cp)
@@ -186,12 +190,13 @@ class Gateway:
                 except (OSError,ValueError):pass # verified data remains valid; stale journal is conservative
             self.store.update(i,'verified',size,size,outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件')
         except RapidMiss:
-            self.store.update(i,'missed',detail='秒传未命中；未发送文件内容，可单独选择普通上传')
+            self.store.update(i,'missed',0,size,'秒传未命中；未发送文件内容，可单独选择普通上传')
         except Exception as e:
             # Do not store upstream error strings that may contain private URLs/tokens.
             log_safe_failure('migration',e)
             msg=str(e) if type(e) is ValueError else '上游或文件操作失败，请检查容器日志'
-            self.store.update(i,'blocked',detail=msg)
+            if transfer_error and transfer_error!=msg:msg=transfer_error+'；'+msg
+            self.store.update(i,'blocked',min(last_done,size),size,msg)
     def local_list(self,path):
         p=safe_local(self.root,path)
         out=[]
@@ -310,7 +315,7 @@ def retry_state(req:Request,b:RetryBatch):
         if b.mode not in ('rapid','verify','upload','original'):raise ValueError('请选择明确的重试模式')
         rows=g.store.retry_rows(b.state)
         jobs=[Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows]
-        return {'ids':g.submit(jobs) if jobs else []}
+        return {'ids':g.submit(jobs,replaces=[x['id'] for x in rows]) if jobs else []}
 
 class SelectedRetry(BaseModel):
     ids: list[str] = Field(min_length=1,max_length=50)
@@ -325,7 +330,7 @@ def retry_selected(req:Request,b:SelectedRetry):
         if b.expected_base!=g.ol.base or b.expected_prefix!=g.prefix:raise HTTPException(409,'115账户已变化，请重新确认')
         if b.mode not in ('rapid','upload','verify','original'):raise ValueError('请选择重试方式')
         rows=g.store.selected_retry(b.ids,b.mode)
-        return {'ids':g.submit([Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows])}
+        return {'ids':g.submit([Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows],replaces=[x['id'] for x in rows if x['state']!='verified'])}
 
 class RemoveRecords(BaseModel):
     ids: list[str] | None = Field(default=None,max_length=50)
