@@ -21,3 +21,5 @@
 @media(max-width:720px){#taskRows{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.taskTileMain{min-height:100px}.taskTileTitle{font-size:13px}.actionBar{position:sticky;bottom:calc(68px + env(safe-area-inset-bottom));z-index:5;background:#f5f6f8;padding:10px 0}.actionBar .primary{margin:0}main{padding-bottom:calc(108px + env(safe-area-inset-bottom))}}
 
 #taskActions #archiveState{font-size:12px}#taskActions #deleteQuick{font-size:12px}
+
+.loginPage{min-height:100vh;display:grid;place-items:center}.loginWrap{width:min(100%,440px);padding:20px;margin:0 auto}.loginPanel{padding:24px}.loginPanel .brand{display:flex;margin-bottom:24px}.loginPanel h1{margin-bottom:8px}.loginPanel label:not(.check){display:block;font-size:14px;font-weight:600;margin-top:10px}.loginPanel .check{display:flex;align-items:center;margin:12px 0 20px}.loginPanel button{width:100%}.loginPanel #loginError{color:#a72d3a;font-size:13px}.loginPanel #httpWarning{margin-top:16px;font-size:12px;color:#a06a26}#logoutButton{margin:12px 0 8px;display:block}

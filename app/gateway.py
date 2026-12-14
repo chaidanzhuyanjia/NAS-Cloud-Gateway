@@ -8,6 +8,7 @@ from .maintenance import maintenance_lock
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
+from .sessions import Sessions,COOKIE
 from .native115 import run_rapid, client_from, RapidMiss
 from .pan_tokens import Tokens
 from urllib.parse import urlsplit, urlunsplit, quote
@@ -15,12 +16,10 @@ from contextlib import asynccontextmanager, closing
 from concurrent.futures import ThreadPoolExecutor
 import httpx
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool
 
 log=logging.getLogger('gateway')
-security=HTTPBasic()
 
 def log_safe_failure(stage,exc):
     # Never log raw exception messages, request URLs, headers, bodies or locals.
@@ -264,6 +263,7 @@ async def lifespan(app):
     db = env('DB_PATH','/data/jobs.sqlite')
     Path(db).parent.mkdir(parents=True,exist_ok=True)
     app.state.account=Account(Path(db).with_name('account.json'),env('GATEWAY_USERNAME','admin'),env('GATEWAY_PASSWORD'))
+    app.state.sessions=Sessions(Path(db).with_name('login-sessions.sqlite'))
     app.state.settings_path = Path(db).with_name('service-settings.json')
     app.state.config_lock = threading.Lock()
     values = service_settings.load(app.state.settings_path)
@@ -275,10 +275,17 @@ async def lifespan(app):
     app.state.g.close()
 
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+def cookie_auth(req):
+    return req.app.state.sessions.valid(req.cookies.get(COOKIE),req.app.state.account)
+
 def auth(req:Request):
-    username,password=basic_credentials(req.headers.get('Authorization',''))
-    if not req.app.state.account.check(username,password):
-        raise HTTPException(401,'认证失败',headers={'WWW-Authenticate':'Basic realm="NAS Cloud Gateway", charset="UTF-8"'})
+    if cookie_auth(req):return
+    # Keep explicitly authenticated legacy scripts working; browser UI never
+    # falls back to cached Basic credentials after session expiry/logout.
+    if COOKIE not in req.cookies and not req.headers.get('X-Gateway-Browser') and not req.headers.get('Sec-Fetch-Mode'):
+        username,password=basic_credentials(req.headers.get('Authorization',''))
+        if req.app.state.account.check(username,password):return
+    raise HTTPException(401,'登录已失效，请重新登录')
 def mutation(x_gateway_action:str=Header(default='')):
     if x_gateway_action!='1': raise HTTPException(403,'缺少操作请求头')
 @app.middleware('http')
@@ -296,12 +303,43 @@ async def os_error(req,e):
     return JSONResponse({'detail':'文件或存储访问失败，请查看容器日志'},400)
 @app.get('/health')
 def health(): return {'status':'ok'}
-@app.get('/',dependencies=[Depends(auth)])
-def home(): return HTMLResponse(Path(__file__).with_name('index.html').read_text())
-@app.get('/ui.js',dependencies=[Depends(auth)])
+@app.get('/')
+def home(req:Request):
+    name='index.html' if cookie_auth(req) else 'login.html'
+    return HTMLResponse(Path(__file__).with_name(name).read_text(encoding='utf-8'))
+
+# Static assets contain no account, credentials or media data.
+@app.get('/ui.js')
 def script(): return FileResponse(Path(__file__).with_name('ui.js'),media_type='application/javascript')
-@app.get('/ui.css',dependencies=[Depends(auth)])
+@app.get('/ui.css')
 def css(): return FileResponse(Path(__file__).with_name('ui.css'),media_type='text/css')
+@app.get('/login.js')
+def login_script(): return FileResponse(Path(__file__).with_name('login.js'),media_type='application/javascript')
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1,max_length=256)
+    password: str = Field(min_length=1,max_length=1024)
+    remember: StrictBool = True
+
+@app.post('/api/login',dependencies=[Depends(mutation)])
+def login(req:Request,b:LoginRequest):
+    with req.app.state.config_lock:
+        try:result=req.app.state.sessions.login(req.app.state.account,b.username,b.password,b.remember,req.cookies.get(COOKIE))
+        except PermissionError as e:raise HTTPException(429,str(e)) from None
+        if not result:raise HTTPException(401,'账号或密码错误')
+        token,age=result
+        response=JSONResponse({'ok':True,'expires_in':age})
+        # HTTP remains compatible with the current DSM entry point. HTTPS
+        # deployments use Secure cookies; never trust arbitrary custom headers.
+        response.set_cookie(COOKIE,token,max_age=age if b.remember else None,httponly=True,secure=req.url.scheme=='https',samesite='lax',path='/')
+        return response
+
+@app.post('/api/logout',dependencies=[Depends(mutation)])
+def logout(req:Request):
+    req.app.state.sessions.revoke(req.cookies.get(COOKIE))
+    response=JSONResponse({'ok':True})
+    response.delete_cookie(COOKIE,path='/',httponly=True,samesite='lax',secure=req.url.scheme=='https')
+    return response
 @app.get('/api/status',dependencies=[Depends(auth)])
 def status(req:Request):
     g=req.app.state.g; return {'upload_enabled':g.upload_enabled(),'cleanup_enabled':False,'gateway_upload_kbps':int(g.settings['UPLOAD_RATE_KBPS']),'upload_limit_enabled':g.settings.get('UPLOAD_LIMIT_ENABLED','true')=='true','egress_verified':False,'cloud_configured':bool(g.ol.token),'cloud_backend':'115'}
@@ -488,8 +526,9 @@ def diagnose_strm(req:Request,strm:str,cloud:str):
 
 
 class AccountUpdate(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=1,max_length=256)
+    password: str = Field(min_length=1,max_length=1024)
+    current_password: str = Field(default='',max_length=1024)
 
 @app.get('/api/account',dependencies=[Depends(auth)])
 def account_info(req:Request):
@@ -498,12 +537,18 @@ def account_info(req:Request):
 @app.put('/api/account',dependencies=[Depends(auth),Depends(mutation)])
 def account_update(req:Request,b:AccountUpdate):
     with req.app.state.config_lock:
-        username,password=basic_credentials(req.headers.get('Authorization',''))
         account=req.app.state.account
+        if cookie_auth(req):
+            username,password=account.values['username'],b.current_password
+        else:
+            username,password=basic_credentials(req.headers.get('Authorization',''))
         if not account.check(username,password):
-            raise HTTPException(401,'登录凭证已变化')
+            raise HTTPException(403,'当前密码错误，未修改账号')
         account.update(b.username,b.password)
-    return {'username':b.username,'detail':'账号已保存，请使用新凭证重新登录'}
+        req.app.state.sessions.revoke_all()
+    response=JSONResponse({'username':b.username,'detail':'账号已保存，请使用新凭证重新登录'})
+    response.delete_cookie(COOKIE,path='/',httponly=True,samesite='lax',secure=req.url.scheme=='https')
+    return response
 
 @app.get('/api/settings',dependencies=[Depends(auth)])
 def get_settings(req:Request):

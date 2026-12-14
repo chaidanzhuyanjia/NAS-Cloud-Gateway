@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const N=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 const B=(text,fn,cls)=>{const b=N('button',cls,text);b.type='button';b.onclick=fn;return b};
 const q=o=>new URLSearchParams(o);
-async function api(url,method='GET',body){const opt={method};if(method!=='GET'){opt.headers={'Content-Type':'application/json','X-Gateway-Action':'1'};opt.body=JSON.stringify(body??{})}const r=await fetch(url,opt);const d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'操作失败，请检查连接');return d}
+async function api(url,method='GET',body){const opt={method,credentials:'same-origin',headers:{'X-Gateway-Browser':'1'}};if(method!=='GET'){Object.assign(opt.headers,{'Content-Type':'application/json','X-Gateway-Action':'1'});opt.body=JSON.stringify(body??{})}const r=await fetch(url,opt);if(r.status===401){location.replace('/');throw Error('登录已失效')}const d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'操作失败，请检查连接');return d}
 function notice(text='',bad=false){$('notice').hidden=!text;$('notice').textContent=text;$('notice').classList.toggle('error',bad)}
 function fail(e){notice(e.message||'操作未完成',true)}
 const fmt=n=>!Number.isFinite(n)?'—':n>=1099511627776?(n/1099511627776).toFixed(2)+' TiB':n>=1073741824?(n/1073741824).toFixed(2)+' GiB':n>=1048576?(n/1048576).toFixed(1)+' MiB':n>=1024?(n/1024).toFixed(1)+' KiB':n+' B';
@@ -140,6 +140,7 @@ $('authForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/settings
 $('advancedForm').onsubmit=async e=>{e.preventDefault();try{const data={};for(const [k] of advanced)data[k]=$('cfg_'+k).value;await api('/api/settings','PUT',data);destination=null;invalidate();await loadSettings();notice('连接配置已保存')}catch(e){fail(e)}};
 $('testSettings').onclick=async()=>{try{await api('/api/diagnostics/cloud');notice('115连接正常');await loadSettings()}catch(e){fail(e)}};
 $('checkServices').onclick=async()=>{try{const [m,s]=await Promise.all([api('/api/migration/mounts'),api('/api/space')]);const dirs=m.directories||[];$('serviceSummary').textContent='本地目录：'+(dirs.length?dirs.map(x=>x.name+(x.readable?' 可读取':' 无法读取')).join('、'):'未发现目录')+'。'+(s.available?'清理服务正常。':'清理服务未连接。')}catch(e){fail(e)}};
-$('accountForm').onsubmit=async e=>{e.preventDefault();try{const d=await api('/api/account','PUT',{username:$('accountUsername').value,password:$('accountPassword').value});$('accountPassword').value='';notice(d.detail)}catch(e){fail(e)}};
+$('accountForm').onsubmit=async e=>{e.preventDefault();try{const d=await api('/api/account','PUT',{username:$('accountUsername').value,password:$('accountPassword').value,current_password:$('currentPassword').value});$('accountPassword').value=$('currentPassword').value='';location.replace('/')}catch(e){fail(e)}};
+$('logoutButton').onclick=async()=>{if(!await confirmAction('退出登录','只退出当前浏览器，不停止已提交的迁移任务。'))return;try{await api('/api/logout','POST');location.replace('/')}catch(e){fail(e)}};
 setInterval(()=>{if(tab==='tasks')loadTasks().catch(fail)},3500);
 go('migration');

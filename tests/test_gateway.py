@@ -48,7 +48,9 @@ class Tests(unittest.TestCase):
         with patch.dict(os.environ,{'GATEWAY_PASSWORD':'test7','GATEWAY_USERNAME':'admin','MEDIA_ROOT':str(self.media),'DB_PATH':str(self.root/'api.sqlite'),'UPLOAD_ENABLED':'false','QB_URL':''}):
             with TestClient(app) as c:
                 auth=('admin','test7'); self.assertEqual(c.get('/api/list?source=local').status_code,401)
-                self.assertEqual(c.get('/',auth=auth).status_code,200)
+                self.assertIn('loginForm',c.get('/').text)
+                self.assertEqual(c.post('/api/login',headers={'X-Gateway-Action':'1'},json={'username':'admin','password':'test7'}).status_code,200)
+                self.assertIn('id="migration"',c.get('/').text)
                 self.assertEqual(c.get('/api/list?source=local',auth=auth).json()['content'][0]['name'],'a.bin')
                 self.assertEqual(c.get('/download?source=local&path=a.bin',auth=auth).status_code,404)
                 self.assertEqual(c.get('/api/list?source=local&path=..',auth=auth).status_code,400)
