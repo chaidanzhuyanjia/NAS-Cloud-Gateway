@@ -1,0 +1,25 @@
+# Explicit one-time deployment for web reclamation. Never mount /volume1.
+services:
+  gateway:
+    environment:
+      WEB_CLEANUP_SOCKET: /control/cleanup-v2.sock
+    volumes:
+      - cleanup_control:/control:ro
+  cleanup:
+    build: .
+    command: ["python","-m","app.web_cleanup_agent"]
+    user: "0:0"
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data:ro
+      - ${CLEANUP_MEDIA_DIR:?Set existing dedicated media parent}:/work:rw
+      - cleanup_control:/control
+    pid: host
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE, DAC_READ_SEARCH, SYS_PTRACE, CHOWN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+volumes:
+  cleanup_control:

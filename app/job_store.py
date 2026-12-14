@@ -154,9 +154,11 @@ class JobStore:
         with closing(self.db()) as c:
             c.execute('begin')
             counts = {r['state']: r['n'] for r in c.execute('select state,count(*) n from jobs group by state')}
-            where = ' where state=?' if state else ''
-            params = (state,) if state else ()
-            total = counts.get(state, 0) if state else sum(counts.values())
+            groups={'working':ACTIVE,'failed':('blocked','interrupted'),'history':('cancelled',)}
+            states=groups.get(state,(state,)) if state else ()
+            where=' where state in ('+','.join('?' for _ in states)+')' if states else ''
+            params=states
+            total=sum(counts.get(x,0) for x in states) if states else sum(counts.values())
             rows = [dict(r) for r in c.execute('select * from jobs'+where+' order by updated desc,id desc limit ? offset ?', (*params, limit, offset))]
             c.commit()
         return {'rows': rows, 'total': total, 'counts': counts, 'limit': limit, 'offset': offset}

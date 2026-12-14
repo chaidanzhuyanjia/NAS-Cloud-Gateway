@@ -4,6 +4,7 @@ from pathlib import Path, PurePosixPath
 from copy import copy
 from . import settings as service_settings
 from .job_store import JobStore, MAX_BATCH
+from .maintenance import maintenance_lock
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
@@ -33,7 +34,7 @@ def flag(k): return env(k).lower()=='true'
 def parts(s):
     if not isinstance(s,str) or '\\' in s or '\x00' in s or any(ord(c)<32 for c in s): raise ValueError('非法路径')
     p=s.strip('/').split('/') if s.strip('/') else []
-    if any(x in ('','.','..') or 'immich' in x.casefold() for x in p): raise ValueError('禁止访问的路径')
+    if any(x in ('','.','..') or x.casefold()=='.nas115-isolation' or 'immich' in x.casefold() for x in p): raise ValueError('禁止访问的路径')
     return p
 
 def safe_local(root,s):
@@ -113,6 +114,9 @@ class Gateway:
     def require_upload(self):
         if not self.upload_enabled(): raise ValueError('普通上传未启用：请核实当前115连接及限速配置')
     def submit(self,jobs):
+        with maintenance_lock(self.store.path,create=True):
+            return self._submit(jobs)
+    def _submit(self,jobs):
         if any(j.mode=='upload' for j in jobs): self.require_upload()
         for j in jobs:
             if j.mode not in ('verify','upload','rapid'): raise ValueError('未知任务')
@@ -192,7 +196,7 @@ class Gateway:
         p=safe_local(self.root,path)
         out=[]
         for x in sorted(p.iterdir(),key=lambda x:(not x.is_dir(),x.name.casefold())):
-            if x.is_symlink() or x.name.casefold() in ('@eadir','#recycle','@tmp','.snapshot') or 'immich' in x.name.casefold(): continue
+            if x.is_symlink() or x.name.casefold() in ('@eadir','#recycle','@tmp','.snapshot','.nas115-isolation') or 'immich' in x.name.casefold(): continue
             st=x.stat()
             if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)): continue
             out.append({'name':x.name,'is_dir':x.is_dir(),'size':st.st_size,'links':st.st_nlink})
@@ -213,7 +217,7 @@ def cloud_identity(g):
 
 def configure_cloud(g,values):
     g.settings=values;g.ol=make_cloud(values,g.pan_tokens);g.prefix=values['CLOUD_PREFIX']
-    g.allow_upload=flag('UPLOAD_ENABLED')
+    g.allow_upload=flag('UPLOAD_ENABLED') if values.get('UPLOAD_ALLOWED','inherit')=='inherit' else values['UPLOAD_ALLOWED']=='true'
     g.egress_check=lambda:g.ol.ready()
     g.attach_hash_cache()
     return g
@@ -228,6 +232,8 @@ async def lifespan(app):
     values = service_settings.load(app.state.settings_path)
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_cloud(values),JobStore(db),False)
     configure_cloud(app.state.g,values)
+    if os.name=='posix':
+        fd=os.open(Path(db).with_name('maintenance.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600);os.close(fd)
     yield
     app.state.g.close()
 
@@ -440,6 +446,9 @@ async def put_settings(req:Request):
             g=req.app.state.g
             if g.store.active_count():
                 raise HTTPException(409,'有迁移或核验任务正在运行，请在任务结束后保存配置')
+            with maintenance_lock(g.store.path,create=True):
+                return apply_values(g)
+    def apply_values(g):
             values=service_settings.merge(g.settings,patch)
             if values['STRM_SCAN_DIR']!=g.settings['STRM_SCAN_DIR'] and not safe_local(g.root,values['STRM_SCAN_DIR']).is_dir():
                 raise ValueError('所选 STRM 目录不存在或未挂载')
@@ -467,5 +476,5 @@ def diagnose_playback(req:Request,cloud:str):
     from .playback import observe
     return observe(req.app.state.g,cloud)
 
-from .cleanup_control import install as install_cleanup_control
-install_cleanup_control(app, auth, mutation)
+from .web_cleanup import install as install_web_cleanup
+install_web_cleanup(app, auth, mutation)

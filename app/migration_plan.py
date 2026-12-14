@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .job_store import MAX_BATCH as MAX_JOBS
-SYSTEM_NAMES = {'@eadir', '#recycle', '@tmp', '.snapshot'}
+SYSTEM_NAMES = {'@eadir', '#recycle', '@tmp', '.snapshot', '.nas115-isolation'}
 MEDIA_SUFFIXES = set('.mkv .mp4 .m4v .avi .mov .wmv .flv .webm .ts .m2ts .mts .mpg .mpeg .rmvb .vob .iso .mp3 .flac .wav .aac .m4a .alac .ogg .opus .ape .dsf .dff .wma'.split())
 
 
@@ -33,7 +33,7 @@ def build_plan(g, data):
         raise ValueError('未知迁移方式')
     upload_enabled=getattr(g,'upload_enabled',lambda:g.allow_upload)()
     if data.mode == 'upload' and not upload_enabled:
-        raise ValueError('当前上传未启用，请先验证公网出口限速')
+        raise ValueError('请在设置中开启普通上传')
     if data.mode == 'rapid':
         from .native115 import client_from
         client_from(g)

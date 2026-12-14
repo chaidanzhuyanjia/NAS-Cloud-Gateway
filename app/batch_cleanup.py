@@ -64,7 +64,8 @@ def check(g,row,roots,qb,*,full_hash=False):
     if fingerprint(target)!=fp:raise CleanupBlocked('本地状态变化')
     return {'id':row['id'],'local':row['local'],'cloud':row['cloud'],'fp':list(fp),
             'paths':[p.relative_to(g.root).as_posix() for p in aliases],
-            'strm':strm['matches'],'bytes':fp[2],'state':'candidate'}
+            'strm':strm['matches'],'bytes':fp[2],'state':'candidate',
+            'sha1':row['sha1'],'cloud_path':cp,'cloud_base':row['cloud_base']}
 
 def preview(g,ids,db,*,fresh=False,full_hash=False):
     from .qb_index import get
@@ -111,7 +112,7 @@ def private_dir(p):
     st=p.stat()
     if st.st_uid!=os.geteuid() or st.st_mode & 0o077:raise CleanupBlocked('隔离目录须为当前用户独占0700')
 
-def move_batch(g,ids,db,*,writers_paused,playback_confirmed):
+def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None):
     from .gateway import safe_local,fingerprint
     from .qb_index import get
     if not writers_paused or not playback_confirmed:
@@ -122,7 +123,11 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed):
     if not good or len(good)!=len(results):raise CleanupBlocked('存在未通过项；整批未移动，请缩小范围')
     root=safe_dir(g.root);q=root/'.nas115-isolation'
     private_dir(q)
-    ident=secrets.token_hex(12);folder=q/ident;private_dir(folder)
+    ident=batch_id or secrets.token_hex(12)
+    if not ID.fullmatch(ident):raise CleanupBlocked('隔离编号无效')
+    folder=q/ident
+    if folder.exists():raise CleanupBlocked('隔离批次已存在；禁止重复执行')
+    private_dir(folder)
     journal=folder/'manifest.json'
     plan={'version':1,'id':ident,'state':'moving','items':good,'moves':[]}
     for item in good:
@@ -158,7 +163,7 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed):
 def restore(root,ident,*,writers_paused):
     from .gateway import safe_local,fingerprint,parts
     if not writers_paused or not ID.fullmatch(ident):raise CleanupBlocked('恢复须暂停相关写入并指定批次编号')
-    root=safe_dir(root);folder=safe_local(root,'.nas115-isolation/'+ident)
+    root=safe_dir(root);folder=root/'.nas115-isolation'/ident
     for p in (folder.parent,folder):
         safe_dir(p);st=p.stat()
         if st.st_uid!=os.geteuid() or st.st_mode & 0o077:raise CleanupBlocked('隔离记录目录权限异常')
@@ -166,6 +171,8 @@ def restore(root,ident,*,writers_paused):
     if path.is_symlink():raise CleanupBlocked('隔离记录异常')
     plan=json.loads(path.read_text())
     if plan.get('version')!=1 or plan.get('id')!=ident:raise CleanupBlocked('隔离记录异常')
+    if plan.get('state') not in ('isolated','interrupted','restoring','restored','moving'):raise CleanupBlocked('该批次已进入释放流程，不能完整恢复')
+    plan['state']='restoring';durable_save(path,plan)
     for move in reversed(plan['moves']):
         rel=move['src'];seg=parts(rel)
         if len(seg)<2 or seg[0] not in ROOTS or move['dst']!='files/'+rel:raise CleanupBlocked('隔离路径异常')

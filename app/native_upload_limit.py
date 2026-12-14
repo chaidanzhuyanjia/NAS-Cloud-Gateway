@@ -3,10 +3,12 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, StrictBool, Field
 from .direct115 import configured_rate
 from . import settings
+from .maintenance import maintenance_lock
 
 class LimitUpdate(BaseModel):
     enabled: StrictBool
     rate_kbps: int = Field(strict=True,ge=1,le=1000000)
+    allow_upload: StrictBool | None = None
 
 def report(g):
     values=g.settings
@@ -26,10 +28,14 @@ def install(app,auth,mutation):
     def update(req:Request,data:LimitUpdate):
         with req.app.state.config_lock:
             g=req.app.state.g
-            values=settings.merge(g.settings,{'UPLOAD_LIMIT_ENABLED':'true' if data.enabled else 'false','UPLOAD_RATE_KBPS':str(data.rate_kbps)})
+            patch={'UPLOAD_LIMIT_ENABLED':'true' if data.enabled else 'false','UPLOAD_RATE_KBPS':str(data.rate_kbps)}
+            if data.allow_upload is not None:patch['UPLOAD_ALLOWED']='true' if data.allow_upload else 'false'
+            values=settings.merge(g.settings,patch)
             # Persist first. Do not reconstruct the cloud client, change authorization,
             # or interrupt an OSS multipart session. Each upload snapshots its rate.
-            settings.save(req.app.state.settings_path,values)
-            g.settings=values
+            with maintenance_lock(req.app.state.settings_path,create=True):
+                settings.save(req.app.state.settings_path,values)
+                g.settings=values
+                if data.allow_upload is not None:g.allow_upload=data.allow_upload
             return report(g)
     app.include_router(router)
