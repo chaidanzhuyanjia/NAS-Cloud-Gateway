@@ -159,10 +159,20 @@ class Direct115Tests(unittest.TestCase):
             return r
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'a';p.write_bytes(payload)
-            with patch('requests.sessions.Session.request',side_effect=response),patch('app.direct115.time.sleep') as sleep:
+            # A real monotonic clock includes SDK/CRC/file-read overhead, so
+            # mocked sleep alone is not equal to the full payload budget.
+            # Inject a deterministic reader-only clock without changing SDK time.
+            elapsed=[0.0];delays=[]
+            def sleep(seconds):
+                delays.append(seconds);elapsed[0]+=seconds
+            def reader(stream,size,rate,progress):
+                return LimitedReader(stream,size,rate,progress,sleep=sleep,clock=lambda:elapsed[0])
+            with patch('requests.sessions.Session.request',side_effect=response),patch('app.direct115.LimitedReader',side_effect=reader) as create_reader:
                 OSSUpload(n,info,112*1024).upload(p,fingerprint(p),lambda _:None)
             self.assertEqual([x[0] for x in calls],['POST','PUT','POST'])
-            self.assertAlmostEqual(sum(x.args[0] for x in sleep.call_args_list),len(payload)/(112*1024))
+            create_reader.assert_called_once()
+            self.assertAlmostEqual(sum(delays),len(payload)/(112*1024))
+            self.assertAlmostEqual(elapsed[0],len(payload)/(112*1024))
             self.assertTrue(p.exists())
 
     def test_switch_to_direct_through_settings_and_real_api_queue(self):
