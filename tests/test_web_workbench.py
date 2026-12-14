@@ -55,3 +55,33 @@ class WorkbenchTests(unittest.TestCase):
         self.assertNotIn('manualBatch',s)
         self.assertNotIn('cleanupExecute',s)
         self.assertNotIn('migration-ui.js',s)
+
+@unittest.skipUnless(os.name=='posix','Linux file operations required')
+class IsolatedReleaseTests(unittest.TestCase):
+    def test_release_requires_fresh_cloud_and_preserves_unrelated(self):
+        import hashlib
+        from app.batch_cleanup import move_batch
+        from app.isolation_release import load_manifest
+        from app.gateway import fingerprint
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve()
+            for d in ('movies','TV'): (root/d).mkdir()
+            a=root/'movies'/'a.mkv';alias=root/'TV'/'alias.mkv';a.write_bytes(b'abc');os.link(a,alias)
+            untouched=root/'movies'/'other.mkv';untouched.write_bytes(b'other')
+            fp=fingerprint(a);sha=hashlib.sha1(b'abc').hexdigest()
+            row={'id':'a'*24,'local':'movies/a.mkv','cloud':'a.mkv','fp':list(fp),'paths':['movies/a.mkv','TV/alias.mkv'],
+                 'strm':['STRM/a.strm'],'bytes':3,'state':'candidate','sha1':sha,'cloud_base':'115-native://123/0','cloud_path':'/115/a.mkv'}
+            cloud=SimpleNamespace(base='115-native://123/0',get=lambda _: {'is_dir':False,'size':3,'hash_info':{'sha1':sha}})
+            g=SimpleNamespace(root=root,prefix='/115',ol=cloud,settings={'STRM_SCAN_DIR':'STRM'})
+            with patch('app.batch_cleanup.preview',return_value=[row]),patch('app.qb_index.get',return_value={'inodes':set()}),patch('app.batch_cleanup.host_open_handles',return_value=[]):
+                ident=move_batch(g,[row['id']],root/'jobs.db',writers_paused=True,playback_confirmed=True)['id']
+            folder,_,_=load_manifest(root,ident)
+            with patch('app.qb_index.get',return_value={'inodes':set()}),patch('app.isolation_release.host_open_handles',return_value=[]),patch('app.cleanup_review.associate',return_value={'complete':True,'matches':['a.strm']}),patch('app.isolation_release.check_ranges',side_effect=CleanupBlocked('range failed')):
+                with self.assertRaises(CleanupBlocked):release(g,ident,writers_paused=True,playback_confirmed=True,confirmed=True)
+            self.assertTrue((folder/'files/movies/a.mkv').exists())
+            with patch('app.qb_index.get',return_value={'inodes':set()}),patch('app.isolation_release.host_open_handles',return_value=[]),patch('app.cleanup_review.associate',return_value={'complete':True,'matches':['a.strm']}),patch('app.isolation_release.check_ranges'):
+                result=release(g,ident,writers_paused=True,playback_confirmed=True,confirmed=True)
+            self.assertEqual(result['state'],'released')
+            self.assertFalse((folder/'files/movies/a.mkv').exists())
+            self.assertFalse((folder/'files/TV/alias.mkv').exists())
+            self.assertEqual(untouched.read_bytes(),b'other')

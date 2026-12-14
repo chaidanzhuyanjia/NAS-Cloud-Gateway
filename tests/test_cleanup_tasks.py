@@ -51,12 +51,16 @@ class CleanupTaskTests(unittest.TestCase):
     def test_unknown_link_and_disabled_execution(self):
         os.link(self.p,self.root/'outside.mkv');r=self.wait(self.tasks.prepare(self.job)['id']);self.assertEqual(r['state'],'blocked');self.assertTrue(self.p.exists())
     def test_gateway_authenticated_narrow_protocol(self):
-        from unittest.mock import Mock
-        with patch.dict(os.environ,{'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'pass','MEDIA_ROOT':str(self.media),'DB_PATH':str(self.root/'api.db')}),TestClient(app) as c,patch('app.cleanup_control.call',return_value={'id':'a'*24}) as call:
-            self.assertEqual(c.get('/api/cleanup/tasks').status_code,401);a=('admin','pass');h={'X-Gateway-Action':'1'}
-            self.assertEqual(c.post('/api/cleanup/tasks/prepare',auth=a,json={'job':self.job}).status_code,403)
-            self.assertEqual(c.post('/api/cleanup/tasks/prepare',auth=a,headers=h,json={'job':'/etc/passwd'}).status_code,422)
-            self.assertEqual(c.post('/api/cleanup/tasks/prepare',auth=a,headers=h,json={'job':self.job}).status_code,202);call.assert_called_once_with({'action':'prepare','job':self.job})
+        env={'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'pass','MEDIA_ROOT':str(self.media),'DB_PATH':str(self.root/'api.db')}
+        with patch.dict(os.environ,env),TestClient(app) as c,patch('app.web_cleanup.call',return_value={'id':'a'*24}) as call:
+            self.assertEqual(c.get('/api/space').status_code,401)
+            a=('admin','pass');h={'X-Gateway-Action':'1'}
+            self.assertEqual(c.get('/api/cleanup/tasks',auth=a).status_code,404)
+            body={'action':'preview','ids':[self.job],'request_id':'a'*24}
+            self.assertEqual(c.post('/api/space',auth=a,json=body).status_code,403)
+            self.assertEqual(c.post('/api/space',auth=a,headers=h,json={**body,'request_id':'/etc/passwd'}).status_code,422)
+            self.assertEqual(c.post('/api/space',auth=a,headers=h,json=body).status_code,202)
+            call.assert_called_once_with({'action':'preview','ids':[self.job],'id':'a'*24})
     def test_real_range_comparison(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

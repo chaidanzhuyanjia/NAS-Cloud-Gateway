@@ -30,3 +30,6 @@ docker compose -f compose.yaml -f compose.media-recovery.yaml -f compose.web-cle
 
 ## 旧版本授权接管与维护
 仅用于首次接管旧OpenList或历史故障恢复，参见 docs/legacy-maintenance.md；现有授权有效时不再执行。旧兼容工具不属于日常界面。
+
+### 安全边界
+连接正常不代表实际核验通过。旧隔离记录缺少云端身份时仅允许恢复后重新核验。中断的永久释放不自动重试或宣称完整恢复；须核对实际清单。网页操作只有在专用清理服务已部署、正确映射且全部检查通过时可用。外部下载和整理需用户暂停，程序不会自动停用其他应用。

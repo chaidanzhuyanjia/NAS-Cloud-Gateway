@@ -43,4 +43,6 @@ class UploadSwitchTests(unittest.TestCase):
                 self.assertEqual(settings.load(path)['UPLOAD_LIMIT_ENABLED'],'false')
                 self.assertIs(a.state.g.ol,cloud)
                 self.assertEqual(c.put('/api/egress',json={'enabled':True,'rate_kbps':0}).status_code,422)
-                self.assertEqual(c.put('/api/egress',json={'enabled':True,'rate_kbps':5000}).json()['rate_kib'],560)
+                self.assertEqual(c.put('/api/egress',json={'enabled':True,'rate_kbps':5000,'allow_upload':False}).json()['rate_kib'],560)
+                self.assertFalse(a.state.g.allow_upload)
+                self.assertEqual(settings.load(path)['UPLOAD_ALLOWED'],'false')

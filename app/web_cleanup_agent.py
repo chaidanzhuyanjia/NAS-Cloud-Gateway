@@ -48,16 +48,37 @@ class Service:
             except Exception:rows.append({'id':folder.name,'state':'unknown','items':[],'bytes':0,'updated':0})
         return sorted(rows,key=lambda x:x['updated'],reverse=True)
 
+    def readiness(self):
+        from . import settings
+        from .gateway import safe_local
+        missing=[]
+        try:
+            cfg=settings.load(self.db.with_name('service-settings.json'))
+            if not self.db.is_file():missing.append('迁移数据库未就绪')
+            if not all(cfg.get(k) for k in ('QB_URL','QB_USERNAME','QB_PASSWORD','QB_PATH_PREFIX','QB_MOUNT_PREFIX')):
+                missing.append('请完善下载器连接与目录映射')
+            if not (cfg.get('STRM_URL_PREFIX') or cfg.get('MP_STRM_ENDPOINT')):
+                missing.append('请配置影视库播放链接对应关系')
+            try:
+                if not safe_local(self.root,cfg['STRM_SCAN_DIR']).is_dir():missing.append('未找到影视库STRM目录')
+            except (ValueError,OSError):missing.append('影视库STRM目录不可用')
+            if not any((self.root/x).is_dir() for x in ('movies','TV')):missing.append('未找到本地影视目录')
+            if not cfg.get('CLOUD_HOSTS'):missing.append('永久释放前需要设置可信下载域名')
+            if not (cfg.get('PAN115_ACCESS_TOKEN') or cfg.get('PAN115_REFRESH_TOKEN')):missing.append('115尚未授权')
+        except Exception:missing.append('清理配置暂不可读取')
+        return missing
+
     def status(self,offset=0):
         with self.lock:
             recent=sorted(self.records.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:10]
             rows=[json.loads(p.read_text()) for p in recent]
             for row in rows:
+                row.pop('request',None)
                 if 'rows' in row:row['rows']=[{k:v for k,v in x.items() if k in ('id','local','cloud','bytes','state','detail')} for x in row['rows']]
             batches=self.manifest_rows()
             states={x['id']:p['state'] for p in reversed(batches) for x in p['items']}
             return {'available':True,'busy':self.active is not None,'operations':rows,'batches':batches[offset:offset+20],
-                    'batch_count':len(batches),'offset':offset,'job_states':states}
+                    'batch_count':len(batches),'offset':offset,'job_states':states,'readiness':self.readiness()}
 
     def require_idle(self):
         with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
@@ -79,11 +100,11 @@ class Service:
         with self.lock:
             if self.path(ident).exists():
                 old=self.read(ident)
-                if old['action']!=action:raise ValueError('操作编号已使用')
-                return old
+                if old['action']!=action or old.get('request')!=m:raise ValueError('操作编号已使用')
+                return {k:v for k,v in old.items() if k!='request'}
             if self.active:raise ValueError('已有清理操作正在运行')
-            row={'id':ident,'action':action,'state':'running','created':time.time(),'detail':'正在检查，请勿启动新的下载或整理'}
-            self.save(row);self.active=ident;self.pool.submit(self.run,row,m.copy());return row
+            row={'id':ident,'action':action,'state':'running','created':time.time(),'detail':'正在检查，请勿启动新的下载或整理','request':m.copy()}
+            self.save(row);self.active=ident;self.pool.submit(self.run,row,m.copy());return {k:v for k,v in row.items() if k!='request'}
 
     def run(self,row,m):
         from .gateway import log_safe_failure
