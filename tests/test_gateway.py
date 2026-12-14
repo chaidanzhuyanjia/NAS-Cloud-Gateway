@@ -2,14 +2,21 @@ import os, tempfile, unittest, hashlib, time
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
-from app.gateway import app, safe_local, parts, remote_sha1, OpenList, Gateway, JobStore, Job
+from app.gateway import app, safe_local, parts, remote_sha1, Gateway, JobStore, Job
+from app.direct115 import NativeCloud
+from app.settings import DEFAULTS
+from types import SimpleNamespace
 
 class FakeCloud:
-    base='http://openlist:5244'
+    base='115-native://123/0'
+    direct=True
+    def preflight(self,*args):pass
+    def confirm(self,p,size,digest):return self.get(p)
+    def finish(self,*args):pass
     def __init__(self,h,size): self.h=h;self.size=size
     def get(self,p): return {'size':self.size,'is_dir':False,'hash_info':{'SHA-1':self.h}}
     def listing(self,p,page): return {'total':1,'content':[{'name':'a.bin','is_dir':False}]}
-    def put(self,*a): raise AssertionError('must not overwrite')
+    def transfer(self,*a,**kwargs): return '115已有文件，未上传'
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -24,15 +31,19 @@ class Tests(unittest.TestCase):
     def test_hash(self):
         self.assertEqual(remote_sha1({'hashinfo':'{"sha1":"'+self.h+'"}'}),self.h)
         self.assertIsNone(remote_sha1({'content_hash':self.h}))
-    def test_redirect(self):
-        o=OpenList('http://openlist:5244','token','https://files.example.org',('115.example.org',))
-        for u in ['https://115.example.org.evil.test/a','http://115.example.org/a','https://u:p@115.example.org/a']:
-            with patch.object(o,'get',return_value={'raw_url':u}):
-                with self.assertRaises(ValueError): o.link('/115/a')
-        with patch.object(o,'get',return_value={'raw_url':'http://openlist:5244/d/115/a?sign=x'}):
-            self.assertEqual(o.link('/115/a'),('https://files.example.org/d/115/a?sign=x','openlist_redirect_or_proxy'))
-        with patch.object(o,'get',return_value={'raw_url':'https://115.example.org/a','header':{'Cookie':'x'}}):
-            with self.assertRaises(ValueError): o.link('/115/a')
+    def test_direct_download_link_validation(self):
+        o=NativeCloud({**DEFAULTS,'CLOUD_HOSTS':'115.example.org'})
+        o._uid='123';o.native=SimpleNamespace(cid='0')
+        d={'is_dir':False,'id':'10','size':6,'pickcode':'abcdefghijklmnopq','hash_info':{'sha1':self.h}}
+        def response(url,sha=None):
+            return {'data':{'10':{'pick_code':d['pickcode'],'file_size':6,'sha1':sha or self.h,'url':{'url':url}}}}
+        for url in ['https://115.example.org.evil.test/a','http://115.example.org/a','https://u:p@115.example.org/a']:
+            o.native.request=lambda *a,**kw:response(url)
+            with self.assertRaises(ValueError):o.link('/115/a',metadata=d)
+        o.native.request=lambda *a,**kw:response('https://115.example.org/a','0'*40)
+        with self.assertRaises(ValueError):o.link('/115/a',metadata=d)
+        o.native.request=lambda *a,**kw:response('https://115.example.org/a')
+        self.assertEqual(o.link('/115/a',metadata=d),('https://115.example.org/a','cloud_candidate'))
     def test_jobs(self):
         db=JobStore(self.root/'jobs.sqlite'); g=Gateway(self.media,'/115',FakeCloud(self.h,6),db,True)
         try:

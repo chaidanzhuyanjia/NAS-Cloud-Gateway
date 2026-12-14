@@ -42,5 +42,9 @@ class AccountTests(unittest.TestCase):
                     self.assertEqual(c.get('/api/settings',auth=auth).json()['values']['STRM_SCAN_DIR'],'STRM')
                     for value in ('../outside','/absolute','missing'):
                         self.assertEqual(c.put('/api/settings',auth=auth,headers=h,json={'STRM_SCAN_DIR':value}).status_code,400)
-                    self.assertEqual(c.put('/api/settings',auth=auth,headers=h,json={'STRM_SCAN_DIR':'STRM2'}).status_code,200)
+                    # Network-isolated regression: simulate the current native
+                    # cloud root validation, not a real unauthenticated 115 call.
+                    with patch('app.direct115.NativeCloud.listing',return_value={'total':0,'content':[]}) as listing:
+                        self.assertEqual(c.put('/api/settings',auth=auth,headers=h,json={'STRM_SCAN_DIR':'STRM2'}).status_code,200)
+                        listing.assert_called_once()
                 self.assertEqual(settings.load(p)['STRM_SCAN_DIR'],'STRM2')

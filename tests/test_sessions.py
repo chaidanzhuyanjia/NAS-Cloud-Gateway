@@ -51,10 +51,13 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(c.put('/api/account',headers=headers,json={'username':'admin','password':'new','current_password':'bad'}).status_code,403)
                 token=c.cookies.get(COOKIE)
                 self.assertEqual(c.post('/api/logout',headers=headers).status_code,200)
-                c.cookies.set(COOKIE,token)
-                self.assertEqual(c.get('/api/account',headers=headers).status_code,401)
+                # Replay the revoked token for one request, not by injecting
+                # a domainless cookie into the client's persistent cookie jar.
+                self.assertEqual(c.get('/api/account',headers={**headers,'Cookie':f'{COOKIE}={token}'}).status_code,401)
                 self.assertIn('loginForm',c.get('/').text)
                 self.assertEqual(c.post('/api/login',headers=headers,json=payload).status_code,200)
+                self.assertNotEqual(c.cookies.get(COOKIE),token)
+                self.assertEqual(c.get('/api/account',headers=headers).status_code,200)
                 self.assertEqual(c.put('/api/account',headers=headers,json={'username':'admin','password':'new','current_password':'secret'}).status_code,200)
                 self.assertEqual(c.get('/api/account',headers=headers).status_code,401)
     def test_https_cookie_and_short_session(self):
