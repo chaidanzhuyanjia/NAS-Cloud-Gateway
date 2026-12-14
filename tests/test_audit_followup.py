@@ -89,6 +89,42 @@ class IsolationTests(unittest.TestCase):
                 return httpx.Response(200,json=[{'name':'a.mkv'}])
             d=qb_index.build(cfg,transport=httpx.MockTransport(handler))
             self.assertIn(fingerprint(p)[:2],d['inodes']);self.assertEqual(d['ignored'],1)
+    def test_qb_missing_and_partial_paths_protected_without_global_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();(root/'movies').mkdir();(root/'TV').mkdir()
+            partial=root/'movies'/'partial.mkv.!qB';partial.write_bytes(b'p')
+            complete=root/'movies'/'ok.mkv';complete.write_bytes(b'a')
+            unrelated=root/'TV'/'free.mkv';unrelated.write_bytes(b'f')
+            cfg={'QB_URL':'http://qb','QB_USERNAME':'u','QB_PASSWORD':'p','QB_PATH_PREFIX':'/downloads','QB_MOUNT_PREFIX':str(root)}
+            names=['movies/missing.mkv','movies/partial.mkv','movies/ok.mkv']
+            def handler(req):
+                if req.url.path.endswith('/login'):return httpx.Response(200,text='Ok.')
+                if req.url.path.endswith('/info'):return httpx.Response(200,json=[{'save_path':'/downloads','content_path':'/downloads','hash':'a'}])
+                return httpx.Response(200,json=[{'name':n} for n in names])
+            data=qb_index.build(cfg,transport=httpx.MockTransport(handler))
+            self.assertEqual(data['missing'],1)
+            self.assertTrue(qb_index.references(data,fingerprint(partial)[:2],[partial]))
+            self.assertTrue(qb_index.references(data,fingerprint(complete)[:2],[complete]))
+            self.assertTrue(qb_index.references(data,(0,0),[root/'movies'/'missing.mkv']))
+            self.assertFalse(qb_index.references(data,fingerprint(unrelated)[:2],[unrelated]))
+            # A newly appeared expected path must remain protected.
+            missing=root/'movies'/'missing.mkv';missing.write_bytes(b'm')
+            self.assertTrue(qb_index.references(data,fingerprint(missing)[:2],[missing]))
+
+    def test_qb_content_scope_and_invalid_mapping_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();(root/'renamed').mkdir()
+            p=root/'renamed'/'actual.mkv';p.write_bytes(b'a')
+            cfg={'QB_URL':'http://qb','QB_USERNAME':'u','QB_PASSWORD':'p','QB_PATH_PREFIX':'/downloads','QB_MOUNT_PREFIX':str(root)}
+            def handler(req):
+                if req.url.path.endswith('/login'):return httpx.Response(200,text='Ok.')
+                if req.url.path.endswith('/info'):return httpx.Response(200,json=[{'save_path':'/downloads','content_path':'/downloads/renamed','hash':'a'}])
+                return httpx.Response(200,json=[{'name':'old/actual.mkv'}])
+            data=qb_index.build(cfg,transport=httpx.MockTransport(handler))
+            self.assertTrue(qb_index.references(data,fingerprint(p)[:2],[p]))
+            with self.assertRaises((ValueError,OSError)):
+                qb_index.build({**cfg,'QB_MOUNT_PREFIX':str(root/'absent')},transport=httpx.MockTransport(handler))
+
     def test_isolate_and_restore_hardlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();(root/'movies').mkdir();(root/'TV').mkdir()

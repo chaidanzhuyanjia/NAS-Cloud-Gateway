@@ -66,6 +66,7 @@ def select_rows(db,ids,*,allow_missing=False):
 def check(g,row,roots,qb,*,full_hash=False):
     from .gateway import safe_local,parts,fingerprint,cloudpath,remote_sha1,sha1_file
     from .cleanup_review import associate
+    from .qb_index import references
     seg=parts(row['local'])
     if len(seg)<2 or seg[0] not in roots or Path(seg[-1]).suffix.lower() not in MEDIA_SUFFIXES:
         raise CleanupBlocked('仅支持批准的影音目录及文件')
@@ -78,9 +79,10 @@ def check(g,row,roots,qb,*,full_hash=False):
     remote=g.ol.get(cp)
     if remote.get('is_dir') is not False or remote.get('size')!=fp[2] or remote_sha1(remote)!=row['sha1']:
         raise CleanupBlocked('云端SHA-1或大小不符')
-    if fp[:2] in qb['inodes']:raise CleanupBlocked('QB仍引用该inode')
+    if references(qb,fp[:2],[target]):raise CleanupBlocked('QB仍引用该文件或路径')
     before,aliases=locate_all([g.root/x for x in roots],target)
     if before!=fp:raise CleanupBlocked('本地状态变化')
+    if references(qb,fp[:2],aliases):raise CleanupBlocked('QB仍引用该文件的硬链接或路径')
     if any(p.suffix.lower() not in MEDIA_SUFFIXES for p in aliases):
         raise CleanupBlocked('存在非影音硬链接')
     strm=associate(g,row['cloud'],g.settings['STRM_SCAN_DIR'])
@@ -140,7 +142,7 @@ def private_dir(p):
 
 def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automated=False,authorization_check=None):
     from .gateway import safe_local,fingerprint
-    from .qb_index import get
+    from .qb_index import get,references
     if automated and not callable(authorization_check):raise CleanupBlocked('自动释放必须有实时授权检查')
     if automated:authorization_check()
     if not writers_paused or not (playback_confirmed or automated):
@@ -184,7 +186,7 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
         qb=get(g.settings,fresh=True)
         for item in good:
             # Refresh QB before moving, never authorize execution using preview cache.
-            if tuple(item['fp'][:2]) in qb['inodes'] or host_open_handles(tuple(item['fp'])):
+            if references(qb,item['fp'][:2],[safe_local(root,rel) for rel in item['paths']]) or host_open_handles(tuple(item['fp'])):
                 raise CleanupBlocked('存在QB引用或打开句柄')
         for move in plan['moves']:
             if automated:authorization_check()

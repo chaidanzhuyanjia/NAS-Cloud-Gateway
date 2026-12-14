@@ -4,7 +4,7 @@ import json
 import stat
 import threading
 import time
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import httpx
 
 _cache={}
@@ -20,7 +20,9 @@ def build(config, transport=None):
     mount=config.get('QB_MOUNT_PREFIX','')
     if not all((base,prefix.is_absolute(),mount,config.get('QB_USERNAME'),config.get('QB_PASSWORD'))):
         raise QBIndexError('qBittorrent 或路径映射未配置')
-    index=set();ignored=0
+    root=Path(mount)
+    if not root.is_absolute() or root.resolve(strict=True)!=root or not root.is_dir():raise QBIndexError('QB映射根目录不可用')
+    index=set();paths=set();scopes=set();ignored=missing=0
     with httpx.Client(transport=transport,timeout=30,follow_redirects=False,trust_env=False) as c:
         r=c.post(base+'/api/v2/auth/login',data={'username':config['QB_USERNAME'],'password':config['QB_PASSWORD']},headers={'Referer':base+'/'})
         r.raise_for_status()
@@ -35,6 +37,12 @@ def build(config, transport=None):
             # locate every hardlink, so a hidden cross-directory alias cannot be discarded.
             if not any(x.is_relative_to(prefix) or prefix.is_relative_to(x) for x in (save,content)):
                 ignored+=1;continue
+            # Protect the reported content path as well as the file list. A
+            # torrent can be renamed or have data in an alternate location.
+            # Do not treat a shared save directory itself as a torrent root.
+            if content.is_relative_to(prefix) and content!=prefix and content!=save:
+                scope=safe_local(root,content.relative_to(prefix).as_posix())
+                scopes.add(str(scope))
             r=c.get(base+'/api/v2/torrents/files',params={'hash':t['hash']});r.raise_for_status();files=r.json()
             if not isinstance(files,list) or not files:raise QBIndexError('QB文件列表异常')
             for f in files:
@@ -44,13 +52,30 @@ def build(config, transport=None):
                 if not raw.is_relative_to(prefix):
                     if content.is_relative_to(prefix):raise QBIndexError('QB文件映射不完整')
                     continue
-                q=safe_local(mount,raw.relative_to(prefix).as_posix())
-                try:st=q.stat()
-                except FileNotFoundError:raise QBIndexError('QB任务关联文件不存在或映射不完整（含未完成下载），请核对下载路径') from None
-                except PermissionError:raise QBIndexError('QB任务文件读取权限不足') from None
-                if not stat.S_ISREG(st.st_mode):raise QBIndexError('QB文件类型异常')
-                index.add((st.st_dev,st.st_ino))
-    return {'inodes':index,'ignored':ignored}
+                relative=raw.relative_to(prefix).as_posix()
+                present=False
+                # qBittorrent may append .!qB while downloading. Protect both
+                # names even if neither currently exists. A missing expected
+                # directory entry has no inode to index, but remains reserved.
+                for name in (relative,relative+'.!qB'):
+                    q=safe_local(root,name);paths.add(str(q))
+                    try:st=q.stat()
+                    except FileNotFoundError:continue
+                    except PermissionError:raise QBIndexError('QB任务文件读取权限不足') from None
+                    if not stat.S_ISREG(st.st_mode):raise QBIndexError('QB文件类型异常')
+                    present=True;index.add((st.st_dev,st.st_ino))
+                if not present:missing+=1
+    return {'inodes':index,'paths':paths,'scopes':scopes,'ignored':ignored,'missing':missing}
+
+def references(index,inode,paths=()):
+    # Compare both inode aliases and original names, including names missing
+    # during an earlier scan or during isolation. No external network access.
+    if tuple(inode) in index['inodes']:return True
+    for path in paths:
+        p=Path(path)
+        if str(p) in index.get('paths',()):return True
+        if any(p.is_relative_to(scope) for scope in index.get('scopes',())):return True
+    return False
 
 def get(config, *, fresh=False):
     key=hashlib.sha256(json.dumps([config.get(k,'') for k in ('QB_URL','QB_USERNAME','QB_PASSWORD','QB_PATH_PREFIX','QB_MOUNT_PREFIX')]).encode()).hexdigest()
@@ -72,7 +97,7 @@ def guard(p,config,*,fresh=False):
     from .gateway import fingerprint,log_safe_failure
     try:
         fp=fingerprint(p);data=get(config,fresh=fresh)
-        if fp[:2] in data['inodes']:return 'qBittorrent 任务仍引用该文件；禁止清理'
+        if references(data,fp[:2],[p]):return 'qBittorrent 任务仍引用该文件；禁止清理'
         if fingerprint(p)!=fp:return '文件状态变化；禁止清理'
         return '当前任务列表未发现同 inode；仍需全部硬链接、STRM及执行前实时验证'
     except Exception as exc:

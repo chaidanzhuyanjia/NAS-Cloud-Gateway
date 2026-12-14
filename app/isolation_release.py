@@ -37,7 +37,7 @@ def check_ranges(g,item,remote,dest,size):
 def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=False,authorization_check=None):
     from .gateway import safe_local,parts,fingerprint,remote_sha1,sha1_file,cloudpath
     from .cleanup_review import associate
-    from .qb_index import get
+    from .qb_index import get,references
     if automated and not callable(authorization_check):raise CleanupBlocked('自动释放必须有实时授权检查')
     if automated:authorization_check()
     if not (writers_paused and (playback_confirmed or automated) and confirmed):raise CleanupBlocked('请完成释放空间的二次确认')
@@ -61,7 +61,7 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
         exp=tuple(item['fp']);inode=exp[:2]
         if inode in seen or inode not in groups:raise CleanupBlocked('隔离文件身份异常')
         seen.add(inode);entries=groups[inode]
-        if len(entries)!=exp[-1] or inode in qb['inodes'] or host_open_handles(exp):raise CleanupBlocked('文件存在未识别链接、做种引用或正在使用')
+        if len(entries)!=exp[-1] or references(qb,inode,[safe_local(root,m['src']) for _,m,_ in entries]) or host_open_handles(exp):raise CleanupBlocked('文件存在未识别链接、做种引用或正在使用')
         if item.get('cloud_base')!=g.ol.base or item.get('cloud_path')!=cloudpath(g.prefix,item['cloud']):raise CleanupBlocked('115账户或目标位置变化')
         remote=g.ol.get(item['cloud_path'])
         if remote.get('is_dir') is not False or remote.get('size')!=exp[2] or remote_sha1(remote)!=item.get('sha1'):raise CleanupBlocked('云端文件未通过完整性核验')
@@ -73,7 +73,7 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
     if seen!=set(groups):raise CleanupBlocked('隔离记录与文件不一致')
     qb=get(g.settings,fresh=True)
     for inode,entries in groups.items():
-        if inode in qb['inodes'] or host_open_handles(entries[0][2]):raise CleanupBlocked('文件正在使用')
+        if references(qb,inode,[safe_local(root,m['src']) for _,m,_ in entries]) or host_open_handles(entries[0][2]):raise CleanupBlocked('文件正在使用')
         for dest,m,fp in entries:
             if fingerprint(dest)!=fp or safe_local(root,m['src']).exists():raise CleanupBlocked('隔离文件或原位置变化')
     if automated:authorization_check()
