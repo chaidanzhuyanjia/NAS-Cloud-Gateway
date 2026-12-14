@@ -144,6 +144,40 @@ class AutoReleaseFileTests(unittest.TestCase):
                 with self.assertRaisesRegex(CleanupBlocked,'硬链接'):
                     move_batch(g,[row['id']],root/'db',writers_paused=True,playback_confirmed=False,automated=True,authorization_check=lambda:None)
             self.assertTrue(p.exists());self.assertTrue((root/'TV'/'b.mkv').exists())
+    def test_cross_directory_aliases_protect_qb_and_release_nonseeding(self):
+        import json
+        from app.batch_cleanup import check,SeedProtected
+        from app.evidence import Evidence
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();g,row,p=self.fixture(root)
+            (root/'downloads').mkdir()
+            alias=root/'downloads'/'a.mkv';os.link(p,alias)
+            fp=fingerprint(p)
+            db=root/'db';s=JobStore(db);ident=s.add('movies/a.mkv','a.mkv','rapid');s.claim(ident);s.update(ident,'verified',3,3)
+            Evidence(db).record(ident,'movies/a.mkv','/115/a.mkv',g.ol.base,fp,row['sha1'])
+            row.update(id=ident,local_fp=json.dumps(fp));g.db=db
+            clean={'inodes':set()}
+            with patch('app.cleanup_review.associate',return_value={'complete':True,'matches':['a.strm']}):
+                found=check(g,row,['movies','TV'],clean)
+                self.assertEqual(set(found['paths']),{'movies/a.mkv','downloads/a.mkv'})
+                with self.assertRaises(SeedProtected):
+                    check(g,row,['movies','TV'],{'inodes':{fp[:2]}})
+                with self.assertRaises(SeedProtected):
+                    check(g,row,['movies','TV'],{'inodes':set(),'paths':{str(alias)}})
+            self.assertTrue(p.exists());self.assertTrue(alias.exists())
+            other=s.add('downloads/a.mkv','other.mkv','rapid')
+            args=dict(writers_paused=True,playback_confirmed=False,automated=True,authorization_check=lambda:None)
+            with patch('app.qb_index.get',return_value=clean),patch('app.batch_cleanup.host_open_handles',return_value=[]),patch('app.isolation_release.host_open_handles',return_value=[]),patch('app.cleanup_review.associate',return_value={'complete':True,'matches':['a.strm']}),patch('app.isolation_release.check_ranges'):
+                with self.assertRaisesRegex(CleanupBlocked,'另有任务'):
+                    move_batch(g,[ident],db,**args)
+                self.assertTrue(p.exists());self.assertTrue(alias.exists())
+                s.cancel(other)
+                batch=move_batch(g,[ident],db,**args)['id']
+                result=release(g,batch,**args,confirmed=True)
+                self.assertEqual(result['state'],'released')
+                self.assertEqual(result['logical_bytes'],3)
+            self.assertFalse(p.exists());self.assertFalse(alias.exists())
+
     def test_automatic_checks_range_before_move_and_releases_single_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();g,row,p=self.fixture(root)

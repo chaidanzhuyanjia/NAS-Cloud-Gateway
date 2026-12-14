@@ -103,7 +103,7 @@ def check(g,row,roots,qb,*,full_hash=False):
     if before!=fp:raise CleanupBlocked('本地状态变化')
     if references(qb,fp[:2],aliases):raise SeedProtected('已迁移·QB引用保护，保留全部关联硬链接')
     if any(not valid_cleanup_path(p.relative_to(g.root).as_posix(),True) for p in aliases):
-        raise CleanupBlocked('存在非影音硬链接')
+        raise CleanupBlocked('存在非影音或受保护目录硬链接')
     strm=associate(g,row['cloud'],g.settings['STRM_SCAN_DIR'])
     if not strm['complete'] or not strm['matches']:raise CleanupBlocked('未完整确认对应STRM')
     if full_hash and sha1_file(target)!=row['sha1']:raise CleanupBlocked('本地SHA-1变化')
@@ -123,6 +123,7 @@ def preview(g,ids,db,*,fresh=False,full_hash=False):
         try:
             if row.get('missing_evidence'):raise CleanupBlocked('该任务缺少有效核验证据，请重新核验')
             item=check(g,row,roots,qb,full_hash=full_hash)
+            ensure_aliases_unused(db,item['id'],item['paths'])
             inode=tuple(item['fp'][:2])
             if inode in seen:raise CleanupBlocked('同inode已有候选项，避免重复移动')
             seen.add(inode);results.append(item)
