@@ -112,16 +112,25 @@ def private_dir(p):
     st=p.stat()
     if st.st_uid!=os.geteuid() or st.st_mode & 0o077:raise CleanupBlocked('隔离目录须为当前用户独占0700')
 
-def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None):
+def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automated=False):
     from .gateway import safe_local,fingerprint
     from .qb_index import get
-    if not writers_paused or not playback_confirmed:
+    if not writers_paused or not (playback_confirmed or automated):
         raise CleanupBlocked('须暂停相关写入并确认云端播放抽检')
     # The CLI must be run with gateway stopped and with no competing writers.
     results=preview(g,ids,db,fresh=True,full_hash=True)
     good=[x for x in results if x['state']=='candidate']
     if not good or len(good)!=len(results):raise CleanupBlocked('存在未通过项；整批未移动，请缩小范围')
-    root=safe_dir(g.root);q=root/'.nas115-isolation'
+    root=safe_dir(g.root)
+    if automated:
+        from .isolation_release import check_ranges
+        for item in good:
+            # Unattended deletion must never remove an unselected hardlink.
+            if len(item['paths'])!=1 or item['fp'][-1]!=1:raise CleanupBlocked('存在硬链接，需人工安全清理')
+            src=safe_local(root,item['local']);remote=g.ol.get(item['cloud_path'])
+            check_ranges(g,item,remote,src,item['bytes'])
+            if fingerprint(src)!=tuple(item['fp']):raise CleanupBlocked('读取期间本地文件变化')
+    q=root/'.nas115-isolation'
     private_dir(q)
     ident=batch_id or secrets.token_hex(12)
     if not ID.fullmatch(ident):raise CleanupBlocked('隔离编号无效')

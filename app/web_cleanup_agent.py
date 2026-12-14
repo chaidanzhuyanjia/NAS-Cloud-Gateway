@@ -85,18 +85,51 @@ class Service:
             n=c.execute("select count(*) from jobs where state in ('queued','hashing','uploading','verifying')").fetchone()[0]
         if n:raise CleanupBlocked('请先让迁移任务结束，或取消剩余排队任务')
 
+    def check_auto_intents(self,m):
+        # Only the gateway's persisted, explicitly opted-in live dispatch can
+        # authorize this private socket action; never expose it in the HTTP API.
+        with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
+            rows=c.execute("select a.job_id from auto_release a join jobs j on j.id=a.job_id where a.operation=? and a.state='sent' and j.state='verified' and j.mode in ('rapid','upload')",(m['id'],)).fetchall()
+        if set(x[0] for x in rows)!=set(m['ids']):raise ValueError('自动释放授权与已核验任务不匹配')
+
+    def automatic(self,g,m):
+        from .gateway import log_safe_failure
+        results=[]
+        self.check_auto_intents(m)
+        for ident in m['ids']:
+            # An independent manifest per file allows unaffected files to proceed.
+            # The job identifier is stable; existing manifests are never replayed.
+            try:
+                move_batch(g,[ident],self.db,writers_paused=True,playback_confirmed=False,automated=True,batch_id=ident)
+                release(g,ident,writers_paused=True,playback_confirmed=False,confirmed=True,automated=True)
+                results.append({'id':ident,'state':'released','detail':'自动释放完成；云端保留'})
+            except Exception as exc:
+                log_safe_failure('automatic-release',exc)
+                detail=str(exc) if type(exc) is CleanupBlocked else '自动释放检查或操作失败'
+                state='blocked'
+                try:
+                    _,_,manifest=load_manifest(self.root,ident)
+                    current=manifest.get('state')
+                    state='released' if current=='released' else 'isolated' if current=='isolated' else 'cleanup_review'
+                    if state=='isolated':detail+='；本地文件仍在隔离区，可恢复'
+                    if state=='cleanup_review':detail+='；检查隔离记录，不自动续删'
+                except Exception:pass
+                results.append({'id':ident,'state':state,'detail':detail})
+        return {'rows':results}
+
     def start(self,m):
         action=m.get('action');ident=m.get('id')
-        if action not in ('preview','isolate','restore','release') or not isinstance(ident,str) or not ID.fullmatch(ident):raise ValueError('不支持的操作')
-        expected={'action','id','ids'} if action=='preview' else {'action','id','ids','writers_paused','playback_confirmed'} if action=='isolate' else {'action','id','batch','writers_paused'} if action=='restore' else {'action','id','batch','writers_paused','playback_confirmed','confirmed'}
+        if action not in ('preview','isolate','restore','release','auto_release') or not isinstance(ident,str) or not ID.fullmatch(ident):raise ValueError('不支持的操作')
+        expected={'action','id','ids'} if action in ('preview','auto_release') else {'action','id','ids','writers_paused','playback_confirmed'} if action=='isolate' else {'action','id','batch','writers_paused'} if action=='restore' else {'action','id','batch','writers_paused','playback_confirmed','confirmed'}
         if set(m)!=expected:raise ValueError('操作参数异常')
-        if action in ('preview','isolate'):
+        if action in ('preview','isolate','auto_release'):
             ids=m['ids']
             if not isinstance(ids,list) or not 1<=len(ids)<=50 or any(not isinstance(x,str) or not ID.fullmatch(x) for x in ids) or len(set(ids))!=len(ids):raise ValueError('请选择1至50个任务')
         elif not isinstance(m['batch'],str) or not ID.fullmatch(m['batch']):raise ValueError('隔离批次编号异常')
-        if action!='preview' and m.get('writers_paused') is not True:raise ValueError('请确认相关写入已暂停')
+        if action not in ('preview','auto_release') and m.get('writers_paused') is not True:raise ValueError('请确认相关写入已暂停')
         if action in ('isolate','release') and m.get('playback_confirmed') is not True:raise ValueError('请确认云端影片可以播放')
         if action=='release' and m.get('confirmed') is not True:raise ValueError('需二次确认永久释放')
+        if action=='auto_release':self.check_auto_intents(m)
         with self.lock:
             if self.path(ident).exists():
                 old=self.read(ident)
@@ -114,10 +147,11 @@ class Service:
                 if action=='restore':result=restore(self.root,m['batch'],writers_paused=True)
                 else:
                     g=context(self.root,self.db)
-                    if action=='preview':result={'rows':preview(g,m['ids'],self.db,fresh=True)}
+                    if action=='auto_release':result=self.automatic(g,m)
+                    elif action=='preview':result={'rows':preview(g,m['ids'],self.db,fresh=True)}
                     elif action=='isolate':result=move_batch(g,m['ids'],self.db,writers_paused=True,playback_confirmed=True,batch_id=row['id'])
                     else:result=release(g,m['batch'],writers_paused=True,playback_confirmed=True,confirmed=True)
-                if action=='preview':row['rows']=result['rows']
+                if action in ('preview','auto_release'):row['rows']=result['rows']
                 else:row['batch']=result['id']
                 row.update(state='complete',detail='检查完成' if action=='preview' else '操作已完成')
         except Exception as exc:
@@ -132,6 +166,8 @@ class Service:
             offset=m.get('offset',0)
             if type(offset) is not int or not 0<=offset<=1000000:raise ValueError('分页参数异常')
             return self.status(offset)
+        if m.get('action')=='operation' and set(m)=={'action','id'}:
+            with self.lock:return {k:v for k,v in self.read(m['id']).items() if k!='request'}
         return self.start(m)
 
 class Handler(socketserver.StreamRequestHandler):

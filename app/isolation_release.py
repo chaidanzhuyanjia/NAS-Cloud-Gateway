@@ -34,11 +34,11 @@ def check_ranges(g,item,remote,dest,size):
                     if len(received)>len(expected):raise CleanupBlocked('云端读取范围异常')
                 if received!=expected:raise CleanupBlocked('云端数据与本地不一致')
 
-def release(g,ident,*,writers_paused,playback_confirmed,confirmed):
+def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=False):
     from .gateway import safe_local,parts,fingerprint,remote_sha1,sha1_file,cloudpath
     from .cleanup_review import associate
     from .qb_index import get
-    if not (writers_paused and playback_confirmed and confirmed):raise CleanupBlocked('请完成释放空间的二次确认')
+    if not (writers_paused and (playback_confirmed or automated) and confirmed):raise CleanupBlocked('请完成释放空间的二次确认')
     root=safe_dir(g.root);folder,journal,plan=load_manifest(root,ident)
     if plan.get('state')!='isolated':raise CleanupBlocked('仅允许释放完整隔离的批次，不自动续删')
     items=plan['items'];moves=plan['moves']

@@ -23,6 +23,8 @@ class JobStore:
             c.execute('create index if not exists archive_cloud on jobs_archive(cloud,updated,id)')
             c.execute('create table if not exists media_hash_cache(fp text primary key, sha1 text not null, updated real not null)')
             c.execute('create table if not exists preid_cache(fp text primary key, sha1 text not null, updated real not null)')
+            c.execute("create table if not exists auto_release(job_id text primary key, session text not null, state text not null, operation text, detail text not null default '')")
+            c.execute("update auto_release set state='interrupted',detail='服务重启，不自动继续释放' where state in ('pending','sent')")
             c.execute('create table if not exists queue_control(id integer primary key check(id=1), paused integer not null)')
             c.execute('insert or ignore into queue_control values(1,0)')
             # Never replay an upload automatically after uncertain shutdown.
@@ -36,7 +38,7 @@ class JobStore:
     def add(self, local, cloud, mode):
         return self.add_many([(local, cloud, mode)])[0]
 
-    def add_many(self, entries, *, replaces=()):
+    def add_many(self, entries, *, replaces=(), auto_session=None):
         entries = list(entries)
         replaces=tuple(replaces)
         if not 1 <= len(entries) <= MAX_BATCH:
@@ -65,11 +67,58 @@ class JobStore:
                     c.execute('insert into jobs_archive select * from jobs where id=?',(ident,))
                     c.execute('delete from jobs where id=?',(ident,))
                 c.executemany('insert into jobs values(?,?,?,?,?,?,?,?,?)', [(i, local, cloud, mode, 'queued', 0, 0, '', now) for i, (local, cloud, mode) in zip(ids, entries)])
+                if auto_session:
+                    c.executemany("insert into auto_release(job_id,session,state) values(?,?,'pending')",[(i,auto_session) for i,(local,cloud,mode) in zip(ids,entries) if mode in ('rapid','upload')])
                 c.commit()
             except BaseException:
                 c.rollback()
                 raise
         return ids
+
+    def next_auto_release(self,session,operation):
+        # Called only by the live migration worker, after the queue drains.
+        with closing(self.db()) as c:
+            c.execute('begin immediate')
+            try:
+                if c.execute("select 1 from jobs where state in ('queued','hashing','uploading','verifying') limit 1").fetchone() or c.execute('select paused from queue_control where id=1').fetchone()[0]:
+                    c.rollback();return []
+                c.execute("""update auto_release set state='skipped',detail='迁移未成功或记录已取消'
+                    where session=? and state='pending' and not exists(select 1 from jobs j where j.id=auto_release.job_id and j.state='verified')""",(session,))
+                ids=[x[0] for x in c.execute("""select a.job_id from auto_release a join jobs j on j.id=a.job_id
+                    where a.session=? and a.state='pending' and j.state='verified' order by j.updated,j.id limit 24""",(session,))]
+                c.executemany("update auto_release set state='sent',operation=? where job_id=?",[(operation,x) for x in ids])
+                c.commit();return ids
+            except BaseException:
+                c.rollback();raise
+
+    def finish_auto_release(self,operation,rows,detail):
+        result={x['id']:x for x in rows}
+        with closing(self.db()) as c:
+            c.execute('begin immediate')
+            try:
+                for a in c.execute("select job_id from auto_release where operation=? and state='sent'",(operation,)).fetchall():
+                    ident=a[0];row=result.get(ident,{})
+                    state=row.get('state','blocked')
+                    message=row.get('detail') or detail or '自动释放未确认，请手动检查'
+                    c.execute("update auto_release set state=?,detail=? where job_id=?",(state,message,ident))
+                    # Only a confirmed completed isolation manifest may produce released.
+                    if state=='released':
+                        c.execute("update jobs set state='released',detail=?,updated=? where id=? and state in ('verified','isolated','cleanup_review')",(message,time.time(),ident))
+                    elif state in ('isolated','cleanup_review'):
+                        c.execute("update jobs set state=?,detail=?,updated=? where id=? and state='verified'",(state,message,time.time(),ident))
+                    else:
+                        c.execute("update jobs set detail=detail||'；自动释放：'||? where id=? and state='verified'",(message,ident))
+                c.commit()
+            except BaseException:
+                c.rollback();raise
+
+    def cancel_auto_release(self,session):
+        with closing(self.db()) as c:
+            return c.execute("update auto_release set state='cancelled',detail='用户取消自动释放' where session=? and state='pending'",(session,)).rowcount
+
+    def auto_summary(self,session):
+        with closing(self.db()) as c:
+            return {r[0]:r[1] for r in c.execute('select state,count(*) from auto_release where session=? group by state',(session,))}
 
     def claim(self, ident):
         with closing(self.db()) as c:
