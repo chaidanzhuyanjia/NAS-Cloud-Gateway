@@ -8,6 +8,7 @@ from pathlib import Path
 MAX_BATCH = 5000
 MAX_ACTIVE = 10000
 ACTIVE = ('queued', 'hashing', 'uploading', 'verifying')
+DUPLICATE_NOTICE = '云端已有相同文件；等待选择是否清理本地。'
 
 
 class JobStore:
@@ -136,6 +137,23 @@ class JobStore:
     def update(self, id, state, done=0, total=0, detail=''):
         with closing(self.db()) as c:
             c.execute("update jobs set state=?,done=?,total=?,detail=?,updated=? where id=? and state!='cancelled'", (state, done, total, detail, time.time(), id))
+
+    def verified_duplicate(self, ident, size, detail):
+        # Manual duplicate choice overrides automatic deletion for this job.
+        with closing(self.db()) as c:
+            c.execute('begin immediate')
+            try:
+                n=c.execute("update jobs set state='verified',done=?,total=?,detail=?,updated=? where id=? and state='verifying'",(size,size,DUPLICATE_NOTICE+detail,time.time(),ident)).rowcount
+                if n!=1:raise ValueError('任务状态已变化')
+                c.execute("update auto_release set state='skipped',detail='云端已有相同文件，等待用户选择' where job_id=? and state='pending'",(ident,))
+                c.commit()
+            except BaseException:
+                c.rollback();raise
+
+    def keep_duplicate(self, ident):
+        with closing(self.db()) as c:
+            n=c.execute("update jobs set detail=?,updated=? where id=? and state='verified' and detail like ?",('云端已有相同文件；用户选择保留本地，未删除文件',time.time(),ident,DUPLICATE_NOTICE+'%')).rowcount
+            if n!=1:raise ValueError('重复文件提示已变化，请刷新')
 
     def hash_lookup(self, key):
         with closing(self.db()) as c:
@@ -270,7 +288,11 @@ class JobStore:
             states=groups.get(state,(state,)) if state else ()
             where=' where state in ('+','.join('?' for _ in states)+')' if states else ''
             params=states
-            total=sum(counts.get(x,0) for x in states) if states else sum(counts.values())
+            duplicates=c.execute("select count(*) from jobs where state='verified' and detail like ?",(DUPLICATE_NOTICE+'%',)).fetchone()[0]
+            if state=='duplicates':
+                where=" where state='verified' and detail like ?";params=(DUPLICATE_NOTICE+'%',);total=duplicates
+            else:total=sum(counts.get(x,0) for x in states) if states else sum(counts.values())
             rows = [dict(r) for r in c.execute('select * from jobs'+where+' order by updated desc,id desc limit ? offset ?', (*params, limit, offset))]
+            for row in rows:row['duplicate_notice']=row['state']=='verified' and row['detail'].startswith(DUPLICATE_NOTICE)
             c.commit()
-        return {'rows': rows, 'total': total, 'counts': counts, 'limit': limit, 'offset': offset}
+        return {'rows': rows, 'total': total, 'counts': counts, 'limit': limit, 'offset': offset, 'duplicate_count':duplicates}

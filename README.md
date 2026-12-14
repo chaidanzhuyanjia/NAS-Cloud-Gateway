@@ -46,3 +46,6 @@ docker compose -f compose.yaml -f compose.media-recovery.yaml -f compose.web-cle
 
 ## 持久登录
 使用原账号密码登录新网页，默认勾选保持登录30天；关闭勾选为浏览器会话（服务端最长12小时）。切换App或刷新不应触发Basic弹窗，保留data即可在网关重启后复用未过期会话。退出撤销当前会话，修改账号密码需当前密码并撤销全部会话。浏览器清理Cookie、期限届满或账号变更仍须重登。公网HTTP无法保护密码及会话，建议DSM HTTPS反代。Cookie在HTTPS入口使用Secure；不新增端口，不修改Compose。部署前执行test_sessions.py及原test_account.py、test_gateway.py。
+
+### 已有相同影片的处理
+迁移页可选“云端已有相同影片时提示清理”（默认关闭）。只检查本次目标路径已存在且最终大小/SHA-1完全匹配的影片，不等同全网盘跨目录查重或单纯秒传命中。任务页显示重复影片待选择数量，详情可保留本地或进入现有安全清理流程；同时开启自动释放时，重复提示优先，需人工选择。保留不删文件，不绕过原安全检查。

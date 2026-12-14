@@ -18,6 +18,7 @@ class PlanRequest(BaseModel):
     mode: str = 'verify'
     include_extras: bool = False
     auto_release: StrictBool = False
+    prompt_duplicate: StrictBool = False
 
 
 class SubmitRequest(PlanRequest):
@@ -99,11 +100,11 @@ def build_plan(g, data):
         raise ValueError('所选目录没有可处理的普通文件')
     rows.sort(key=lambda r: r['local'])
     # The revision detects changes between preview and submission, not an authorization token.
-    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, data.include_extras, data.auto_release, rows,
+    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, data.include_extras, data.auto_release, data.prompt_duplicate, rows,
                                           sorted(fingerprints)], ensure_ascii=False).encode()).hexdigest()
     return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
             'skipped': skipped, 'revision': revision, 'cloud_prefix': g.prefix,
-            'mode': data.mode, 'upload_enabled': upload_enabled, 'auto_release':data.auto_release,
+            'mode': data.mode, 'upload_enabled': upload_enabled, 'auto_release':data.auto_release, 'prompt_duplicate':data.prompt_duplicate,
             'note': '仅预览路径和逻辑文件大小；自动迁移和仅秒传可创建目标子目录；仅核验要求文件已存在。默认仅媒体文件；蓝光原盘完整结构须勾选全部文件。未校验文件内容，未上传或删除。'}
 
 
@@ -170,7 +171,7 @@ def install(app, auth, mutation):
             if result['revision'] != data.revision:
                 raise HTTPException(409, '文件或网关配置已变化，请重新预览')
             check_destination(g, data.destination)
-            jobs = [Job(local=r['local'], cloud=r['cloud'], mode=data.mode) for r in result['rows']]
+            jobs = [Job(local=r['local'], cloud=r['cloud'], mode=data.mode,prompt_duplicate=data.prompt_duplicate) for r in result['rows']]
             if data.auto_release and not (data.release_confirmed and data.writers_paused):raise ValueError('须明确确认永久释放及暂停相关写入')
             return {'ids': g.submit(jobs,auto_release=True) if data.auto_release else g.submit(jobs)}
 

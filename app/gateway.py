@@ -72,6 +72,7 @@ class Job(BaseModel):
     local: str = Field(max_length=2048)
     cloud: str = Field(max_length=2048)
     mode: str='verify'
+    prompt_duplicate: StrictBool=False
 
 class Batch(BaseModel):
     jobs: list[Job] = Field(min_length=1,max_length=MAX_BATCH)
@@ -129,7 +130,7 @@ class Gateway:
             if j.mode=='rapid': client_from(self)
             p=safe_local(self.root,j.local); fingerprint(p); cp=cloudpath(self.prefix,j.cloud)
             if not parts(j.cloud): raise ValueError('云端文件路径不能为空')
-        normalized=[Job(local='/'.join(parts(j.local)),cloud='/'.join(parts(j.cloud)),mode=j.mode) for j in jobs]
+        normalized=[Job(local='/'.join(parts(j.local)),cloud='/'.join(parts(j.cloud)),mode=j.mode,prompt_duplicate=j.prompt_duplicate) for j in jobs]
         with self.lock:
             kwargs={}
             if replaces:kwargs['replaces']=replaces
@@ -219,7 +220,11 @@ class Gateway:
             if getattr(self.ol,'direct',False) is True:
                 try:self.ol.finish(cp,fp,h)
                 except (OSError,ValueError):pass # verified data remains valid; stale journal is conservative
-            self.store.update(i,'verified',size,size,outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件')
+            detail=outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件'
+            from .migration_plan import MEDIA_SUFFIXES
+            if j.prompt_duplicate and j.mode in ('rapid','upload') and p.suffix.lower() in MEDIA_SUFFIXES and outcome=='115已有文件，完整性核验':
+                self.store.verified_duplicate(i,size,detail)
+            else:self.store.update(i,'verified',size,size,detail)
         except RapidMiss:
             self.store.update(i,'missed',0,size,'秒传未命中；未发送文件内容，可单独选择普通上传')
         except Exception as e:
@@ -360,6 +365,12 @@ def jobs(req:Request): return req.app.state.g.store.rows()
 def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
     g=req.app.state.g
     return {**g.store.page(limit,offset,state),'paused':g.store.paused(),'auto_release':g.store.auto_summary(g.auto_session)}
+
+@app.post('/api/jobs/{ident}/keep-local',dependencies=[Depends(auth),Depends(mutation)])
+def keep_local(req:Request,ident:str):
+    with req.app.state.config_lock:
+        req.app.state.g.store.keep_duplicate(ident)
+    return {'kept':True}
 
 @app.post('/api/jobs/cancel-auto-release',dependencies=[Depends(auth),Depends(mutation)])
 def cancel_auto_release(req:Request):
