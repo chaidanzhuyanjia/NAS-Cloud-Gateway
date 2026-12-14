@@ -107,6 +107,23 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(calls,['/open/ufile/files'])
         sleep.assert_not_called()
 
+    def test_scan_conflict_visible_in_task_record(self):
+        from unittest.mock import Mock
+        from app.gateway import Gateway,Job,JobStore
+        from app.native115 import DirectoryChanged
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'a.mkv').write_bytes(b'abc')
+            cloud=Mock();cloud.direct=True;cloud.preflight.side_effect=DirectoryChanged('115目录持续变化；源文件保留')
+            g=Gateway(root,'/115',cloud,JobStore(root/'db'))
+            try:
+                i=g.store.add('a.mkv','a.mkv','rapid')
+                g.run(i,Job(local='a.mkv',cloud='a.mkv',mode='rapid'))
+                row=g.store.page(state='failed')['rows'][0]
+                self.assertIn('115目录持续变化',row['detail'])
+                cloud.rapid_only.assert_not_called()
+                self.assertTrue((root/'a.mkv').exists())
+            finally:g.close()
+
     def test_queue_rapid_never_calls_put_and_reconciles(self):
         from unittest.mock import Mock
         from app.gateway import Gateway, Job, JobStore

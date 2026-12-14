@@ -9,7 +9,7 @@ from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
 from .sessions import Sessions,COOKIE
-from .native115 import run_rapid, client_from, RapidMiss
+from .native115 import run_rapid, client_from, RapidMiss, DirectoryChanged
 from .pan_tokens import Tokens
 from urllib.parse import urlsplit, urlunsplit, quote
 from contextlib import asynccontextmanager, closing
@@ -218,7 +218,7 @@ class Gateway:
                     outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
                 except (httpx.HTTPError,ValueError,OSError) as exc:
                     log_safe_failure('transfer',exc)
-                    transfer_error=str(exc) if type(exc) is ValueError else '上传连接或文件读取失败'
+                    transfer_error=str(exc) if type(exc) in (ValueError,DirectoryChanged) else '上传连接或文件读取失败'
                     outcome='直连上传未确认，重新查询目标（不自动重传）'
             self.store.update(i,'verifying',0,size)
             d=self.ol.confirm(cp,size,h) if getattr(self.ol,'direct',False) is True and j.mode!='verify' else self.ol.get(cp)
@@ -243,7 +243,7 @@ class Gateway:
         except Exception as e:
             # Do not store upstream error strings that may contain private URLs/tokens.
             log_safe_failure('migration',e)
-            msg=str(e) if type(e) is ValueError else '上游或文件操作失败，请检查容器日志'
+            msg=str(e) if type(e) in (ValueError,DirectoryChanged) else '上游或文件操作失败，请检查容器日志'
             if transfer_error and transfer_error!=msg:msg=transfer_error+'；'+msg
             self.store.update(i,'blocked',min(last_done,size),size,msg)
     def local_list(self,path):
