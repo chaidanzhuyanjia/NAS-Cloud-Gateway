@@ -114,12 +114,13 @@ class Gateway:
         return self.allow_upload and (self.egress_check is None or self.egress_check())
     def require_upload(self):
         if not self.upload_enabled(): raise ValueError('普通上传未启用：请核实当前115连接及限速配置')
-    def submit(self,jobs,*,replaces=(),auto_release=False):
+    def submit(self,jobs,*,replaces=(),auto_release=False,auto_duplicate=False):
         with maintenance_lock(self.store.path,create=True):
-            return self._submit(jobs,replaces=replaces,auto_release=auto_release)
-    def _submit(self,jobs,*,replaces=(),auto_release=False):
-        if auto_release:
+            return self._submit(jobs,replaces=replaces,auto_release=auto_release,auto_duplicate=auto_duplicate)
+    def _submit(self,jobs,*,replaces=(),auto_release=False,auto_duplicate=False):
+        if auto_release or auto_duplicate:
             from .web_cleanup import call
+            if auto_duplicate and any(j.prompt_duplicate for j in jobs):raise ValueError('不能同时使用旧版重复提示与自动清理')
             if any(j.mode not in ('rapid','upload') for j in jobs):raise ValueError('仅核验不能自动删除本地文件')
             try:s=call({'action':'status'})
             except (OSError,ValueError):raise ValueError('清理服务未连接，不能开启自动释放') from None
@@ -134,11 +135,12 @@ class Gateway:
         with self.lock:
             kwargs={}
             if replaces:kwargs['replaces']=replaces
-            if auto_release:kwargs['auto_session']=self.auto_session
+            if auto_release or auto_duplicate:kwargs['auto_session']=self.auto_session
+            if auto_duplicate and not auto_release:kwargs['duplicate_only']=True
             ids=self.store.add_many(((j.local,j.cloud,j.mode) for j in normalized),**kwargs)
             for i,j in zip(ids,normalized):
                 self.pool.submit(self.run,i,j)
-            if auto_release or self.store.auto_summary(self.auto_session).get('pending'):self.pool.submit(self.drain_auto_release)
+            if auto_release or auto_duplicate or self.store.auto_summary(self.auto_session).get('pending'):self.pool.submit(self.drain_auto_release)
         return ids
     def drain_auto_release(self):
         # Same serial executor as migration; no work is replayed after a restart.
@@ -221,10 +223,12 @@ class Gateway:
                 try:self.ol.finish(cp,fp,h)
                 except (OSError,ValueError):pass # verified data remains valid; stale journal is conservative
             detail=outcome+'；云端元数据大小及 SHA-1 匹配；未删除本地文件'
-            from .migration_plan import MEDIA_SUFFIXES
-            if j.prompt_duplicate and j.mode in ('rapid','upload') and p.suffix.lower() in MEDIA_SUFFIXES and outcome=='115已有文件，完整性核验':
+            from .migration_plan import MEDIA_SUFFIXES, VIDEO_SUFFIXES
+            existing=j.mode in ('rapid','upload') and outcome=='115已有文件，完整性核验'
+            if j.prompt_duplicate and existing and p.suffix.lower() in MEDIA_SUFFIXES:
                 self.store.verified_duplicate(i,size,detail)
-            else:self.store.update(i,'verified',size,size,detail)
+            else:
+                self.store.verified_transfer(i,size,detail,existing_duplicate=existing and p.suffix.lower() in VIDEO_SUFFIXES)
         except RapidMiss:
             self.store.update(i,'missed',0,size,'秒传未命中；未发送文件内容，可单独选择普通上传')
         except Exception as e:

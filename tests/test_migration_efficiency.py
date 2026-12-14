@@ -82,3 +82,26 @@ class EfficiencyTests(unittest.TestCase):
                 self.assertEqual(s.page(state='failed')['total'],1)
                 self.assertTrue(p.exists())
             finally:g.close()
+
+    def test_existing_duplicate_only_policy_does_not_release_new_upload(self):
+        class Cloud:
+            direct=True
+            base='115-native://123/0'
+            def preflight(self,*args):pass
+            def rapid_only(self,path,*args):
+                return '115已有文件，完整性核验' if path.endswith('/a.mkv') else '115原生秒传命中（未传文件内容）'
+            def confirm(self,path,size,digest):
+                return {'is_dir':False,'size':size,'hash_info':{'sha1':digest}}
+            def finish(self,*args):pass
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);p=root/'a.mkv';p.write_bytes(b'abc')
+            s=JobStore(root/'jobs.db');g=Gateway(root,'/115',Cloud(),s)
+            try:
+                a,b=s.add_many([('a.mkv','a.mkv','rapid'),('a.mkv','b.mkv','rapid')],auto_session=g.auto_session,duplicate_only=True)
+                g.run(a,Job(local='a.mkv',cloud='a.mkv',mode='rapid'))
+                g.run(b,Job(local='a.mkv',cloud='b.mkv',mode='rapid'))
+                self.assertEqual(s.page(state='duplicates')['total'],0)
+                self.assertEqual(s.next_auto_release(g.auto_session,'a'*24),[a])
+                self.assertEqual(s.auto_summary(g.auto_session),{'sent':1,'skipped':1})
+                self.assertTrue(p.exists())  # only the cleanup service can unlink
+            finally:g.close()

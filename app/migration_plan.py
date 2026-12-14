@@ -12,6 +12,8 @@ SYSTEM_NAMES = {'@eadir', '#recycle', '@tmp', '.snapshot', '.nas115-isolation'}
 MEDIA_SUFFIXES = set('.mkv .mp4 .m4v .avi .mov .wmv .flv .webm .ts .m2ts .mts .mpg .mpeg .rmvb .vob .iso .mp3 .flac .wav .aac .m4a .alac .ogg .opus .ape .dsf .dff .wma'.split())
 
 
+VIDEO_SUFFIXES = set('.mkv .mp4 .m4v .avi .mov .wmv .flv .webm .ts .m2ts .mts .mpg .mpeg .rmvb .vob .iso'.split())
+
 class PlanRequest(BaseModel):
     sources: list[str] = Field(min_length=1, max_length=MAX_JOBS)
     destination: str = Field(default='', max_length=2048)
@@ -19,6 +21,7 @@ class PlanRequest(BaseModel):
     include_extras: bool = False
     auto_release: StrictBool = False
     prompt_duplicate: StrictBool = False
+    auto_duplicate: StrictBool = False
 
 
 class SubmitRequest(PlanRequest):
@@ -33,7 +36,8 @@ def excluded(name):
 
 def build_plan(g, data):
     from .gateway import parts, safe_local, fingerprint, cloudpath
-    if data.auto_release and data.mode=='verify':raise ValueError('仅核验模式不允许自动释放')
+    if (data.auto_release or data.auto_duplicate) and data.mode=='verify':raise ValueError('仅核验模式不允许自动释放')
+    if data.auto_duplicate and data.prompt_duplicate:raise ValueError('不能同时启用旧版重复提示与自动清理')
     if data.mode not in ('verify', 'upload', 'rapid'):
         raise ValueError('未知迁移方式')
     upload_enabled=getattr(g,'upload_enabled',lambda:g.allow_upload)()
@@ -100,11 +104,11 @@ def build_plan(g, data):
         raise ValueError('所选目录没有可处理的普通文件')
     rows.sort(key=lambda r: r['local'])
     # The revision detects changes between preview and submission, not an authorization token.
-    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, data.include_extras, data.auto_release, data.prompt_duplicate, rows,
+    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, data.include_extras, data.auto_release, data.prompt_duplicate, data.auto_duplicate, rows,
                                           sorted(fingerprints)], ensure_ascii=False).encode()).hexdigest()
     return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
             'skipped': skipped, 'revision': revision, 'cloud_prefix': g.prefix,
-            'mode': data.mode, 'upload_enabled': upload_enabled, 'auto_release':data.auto_release, 'prompt_duplicate':data.prompt_duplicate,
+            'mode': data.mode, 'upload_enabled': upload_enabled, 'auto_release':data.auto_release, 'prompt_duplicate':data.prompt_duplicate, 'auto_duplicate':data.auto_duplicate,
             'note': '仅预览路径和逻辑文件大小；自动迁移和仅秒传可创建目标子目录；仅核验要求文件已存在。默认仅媒体文件；蓝光原盘完整结构须勾选全部文件。未校验文件内容，未上传或删除。'}
 
 
@@ -172,7 +176,8 @@ def install(app, auth, mutation):
                 raise HTTPException(409, '文件或网关配置已变化，请重新预览')
             check_destination(g, data.destination)
             jobs = [Job(local=r['local'], cloud=r['cloud'], mode=data.mode,prompt_duplicate=data.prompt_duplicate) for r in result['rows']]
-            if data.auto_release and not (data.release_confirmed and data.writers_paused):raise ValueError('须明确确认永久释放及暂停相关写入')
+            if (data.auto_release or data.auto_duplicate) and not (data.release_confirmed and data.writers_paused):raise ValueError('须明确确认永久释放及暂停相关写入')
+            if data.auto_duplicate:return {'ids':g.submit(jobs,auto_release=data.auto_release,auto_duplicate=True)}
             return {'ids': g.submit(jobs,auto_release=True) if data.auto_release else g.submit(jobs)}
 
     app.include_router(router)

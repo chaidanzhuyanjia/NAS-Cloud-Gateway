@@ -30,6 +30,32 @@ class AutoReleaseIntentTests(unittest.TestCase):
             JobStore(path)
             self.assertEqual(s.auto_summary(session),{'interrupted':1,'skipped':2})
             self.assertEqual(s.next_auto_release(session,'d'*24),[])
+    def test_duplicate_only_authorization_is_not_general_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=JobStore(Path(tmp)/'db');session='a'*24;op='b'*24
+            a,b,c,d=s.add_many([('a','a','rapid'),('b','b','upload'),('c','c','rapid'),('d','d','rapid')],auto_session=session,duplicate_only=True)
+            self.assertEqual(s.auto_summary(session),{'pending':4})
+            for ident in (a,b,c,d):
+                s.claim(ident);s.update(ident,'verifying')
+            s.verified_transfer(a,3,'已有文件',existing_duplicate=True)
+            s.verified_transfer(b,3,'新上传',existing_duplicate=False)
+            s.update(c,'verified')  # no explicit duplicate evidence
+            s.update(d,'blocked')
+            self.assertEqual(s.next_auto_release(session,op),[a])
+            self.assertEqual(s.auto_summary(session),{'sent':1,'skipped':3})
+    def test_duplicate_only_cancel_and_restart_do_not_promote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'db';s=JobStore(path);session='a'*24
+            a=s.add_many([('a','a','rapid')],auto_session=session,duplicate_only=True)[0]
+            s.claim(a);s.update(a,'verifying')
+            self.assertEqual(s.cancel_auto_release(session),1)
+            s.verified_transfer(a,3,'已有文件',existing_duplicate=True)
+            self.assertEqual(s.next_auto_release(session,'b'*24),[])
+            self.assertEqual(s.auto_summary(session),{'cancelled':1})
+            b=s.add_many([('b','b','rapid')],auto_session=session,duplicate_only=True)[0]
+            JobStore(path)
+            self.assertEqual(s.auto_summary(session),{'cancelled':1,'interrupted':1})
+
     def test_cancel_and_failed_release_preserve_verified(self):
         with tempfile.TemporaryDirectory() as tmp:
             s=JobStore(Path(tmp)/'db');session='a'*24;op='b'*24

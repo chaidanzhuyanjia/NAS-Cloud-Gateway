@@ -60,6 +60,7 @@ class PlanTests(unittest.TestCase):
         prompt=build_plan(self.g,PlanRequest(sources=['TV/Show'],destination='Films',prompt_duplicate=True))
         self.assertTrue(prompt['prompt_duplicate'])
         self.assertNotEqual(prompt['revision'],self.plan(['TV/Show'])['revision'])
+        with self.assertRaises(ValueError):build_plan(self.g,PlanRequest(sources=['TV/Show'],destination='Films',mode='verify',auto_duplicate=True))
 
     def test_mount_readability(self):
         self.assertEqual(mount_status(self.root)[0]['name'], 'TV')

@@ -25,7 +25,7 @@ class JobStore:
             c.execute('create table if not exists media_hash_cache(fp text primary key, sha1 text not null, updated real not null)')
             c.execute('create table if not exists preid_cache(fp text primary key, sha1 text not null, updated real not null)')
             c.execute("create table if not exists auto_release(job_id text primary key, session text not null, state text not null, operation text, detail text not null default '')")
-            c.execute("update auto_release set state='interrupted',detail='服务重启，不自动继续释放' where state in ('pending','sent')")
+            c.execute("update auto_release set state='interrupted',detail='服务重启，不自动继续释放' where state in ('pending','pending_duplicate','sent')")
             c.execute('create table if not exists queue_control(id integer primary key check(id=1), paused integer not null)')
             c.execute('insert or ignore into queue_control values(1,0)')
             # Never replay an upload automatically after uncertain shutdown.
@@ -39,7 +39,7 @@ class JobStore:
     def add(self, local, cloud, mode):
         return self.add_many([(local, cloud, mode)])[0]
 
-    def add_many(self, entries, *, replaces=(), auto_session=None):
+    def add_many(self, entries, *, replaces=(), auto_session=None, duplicate_only=False):
         entries = list(entries)
         replaces=tuple(replaces)
         if not 1 <= len(entries) <= MAX_BATCH:
@@ -69,7 +69,7 @@ class JobStore:
                     c.execute('delete from jobs where id=?',(ident,))
                 c.executemany('insert into jobs values(?,?,?,?,?,?,?,?,?)', [(i, local, cloud, mode, 'queued', 0, 0, '', now) for i, (local, cloud, mode) in zip(ids, entries)])
                 if auto_session:
-                    c.executemany("insert into auto_release(job_id,session,state) values(?,?,'pending')",[(i,auto_session) for i,(local,cloud,mode) in zip(ids,entries) if mode in ('rapid','upload')])
+                    c.executemany("insert into auto_release(job_id,session,state) values(?,?,?)",[(i,auto_session,'pending_duplicate' if duplicate_only else 'pending') for i,(local,cloud,mode) in zip(ids,entries) if mode in ('rapid','upload')])
                 c.commit()
             except BaseException:
                 c.rollback()
@@ -85,6 +85,10 @@ class JobStore:
                     c.rollback();return []
                 c.execute("""update auto_release set state='skipped',detail='迁移未成功或记录已取消'
                     where session=? and state='pending' and not exists(select 1 from jobs j where j.id=auto_release.job_id and j.state='verified')""",(session,))
+                # A duplicate-only authorization must have been promoted
+                # atomically by verified_transfer. Never infer it from a generic
+                # verified job or from a previous run.
+                c.execute("update auto_release set state='skipped',detail='未确认目标已有相同影片' where session=? and state='pending_duplicate'",(session,))
                 ids=[x[0] for x in c.execute("""select a.job_id from auto_release a join jobs j on j.id=a.job_id
                     where a.session=? and a.state='pending' and j.state='verified' order by j.updated,j.id limit 24""",(session,))]
                 c.executemany("update auto_release set state='sent',operation=? where job_id=?",[(operation,x) for x in ids])
@@ -116,11 +120,11 @@ class JobStore:
 
     def cancel_auto_release(self,session):
         with closing(self.db()) as c:
-            return c.execute("update auto_release set state='cancelled',detail='用户取消自动释放' where session=? and state='pending'",(session,)).rowcount
+            return c.execute("update auto_release set state='cancelled',detail='用户取消自动释放' where session=? and state in ('pending','pending_duplicate')",(session,)).rowcount
 
     def auto_summary(self,session):
         with closing(self.db()) as c:
-            return {r[0]:r[1] for r in c.execute('select state,count(*) from auto_release where session=? group by state',(session,))}
+            return {r[0]:r[1] for r in c.execute("select case when state='pending_duplicate' then 'pending' else state end as display_state,count(*) from auto_release where session=? group by display_state",(session,))}
 
     def claim(self, ident):
         with closing(self.db()) as c:
@@ -138,6 +142,20 @@ class JobStore:
         with closing(self.db()) as c:
             c.execute("update jobs set state=?,done=?,total=?,detail=?,updated=? where id=? and state!='cancelled'", (state, done, total, detail, time.time(), id))
 
+    def verified_transfer(self, ident, size, detail, *, existing_duplicate=False):
+        # Record the result and promote a duplicate-only deletion intent in
+        # the same transaction. Revoked/expired intentions cannot be promoted.
+        with closing(self.db()) as c:
+            c.execute('begin immediate')
+            try:
+                n=c.execute("update jobs set state='verified',done=?,total=?,detail=?,updated=? where id=? and state='verifying'",(size,size,detail,time.time(),ident)).rowcount
+                if n!=1:raise ValueError('任务状态已变化')
+                c.execute("update auto_release set state=?,detail=? where job_id=? and state='pending_duplicate'",
+                          ('pending' if existing_duplicate else 'skipped','云端已有相同影片，已核验，等待自动释放' if existing_duplicate else '非已有重复影片；保留本地',ident))
+                c.commit()
+            except BaseException:
+                c.rollback();raise
+
     def verified_duplicate(self, ident, size, detail):
         # Manual duplicate choice overrides automatic deletion for this job.
         with closing(self.db()) as c:
@@ -145,7 +163,7 @@ class JobStore:
             try:
                 n=c.execute("update jobs set state='verified',done=?,total=?,detail=?,updated=? where id=? and state='verifying'",(size,size,DUPLICATE_NOTICE+detail,time.time(),ident)).rowcount
                 if n!=1:raise ValueError('任务状态已变化')
-                c.execute("update auto_release set state='skipped',detail='云端已有相同文件，等待用户选择' where job_id=? and state='pending'",(ident,))
+                c.execute("update auto_release set state='skipped',detail='云端已有相同文件，等待用户选择' where job_id=? and state in ('pending','pending_duplicate')",(ident,))
                 c.commit()
             except BaseException:
                 c.rollback();raise
