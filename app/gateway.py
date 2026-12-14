@@ -565,6 +565,18 @@ def account_update(req:Request,b:AccountUpdate):
     response.delete_cookie(COOKIE,path='/',httponly=True,samesite='lax',secure=req.url.scheme=='https')
     return response
 
+@app.get('/api/settings/snapshot',dependencies=[Depends(auth)])
+def settings_snapshot(req:Request):
+    # Pure local read: no 115 token refresh, network, or cleanup socket.
+    from .native_upload_limit import report
+    g=req.app.state.g
+    values=g.settings
+    return {'values':service_settings.public(values),
+            'upload_allowed':g.allow_upload,'egress':report(g),
+            'username':req.app.state.account.values['username'],
+            'active_jobs':g.store.active_count(),
+            'auto_release':g.store.auto_summary(g.auto_session)}
+
 @app.get('/api/settings',dependencies=[Depends(auth)])
 def get_settings(req:Request):
     g=req.app.state.g

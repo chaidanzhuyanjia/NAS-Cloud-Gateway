@@ -48,3 +48,25 @@ class AccountTests(unittest.TestCase):
                         self.assertEqual(c.put('/api/settings',auth=auth,headers=h,json={'STRM_SCAN_DIR':'STRM2'}).status_code,200)
                         listing.assert_called_once()
                 self.assertEqual(settings.load(p)['STRM_SCAN_DIR'],'STRM2')
+
+    def test_settings_snapshot_available_without_cloud_or_cleanup(self):
+        from app import settings
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);p=root/'service-settings.json'
+            with patch.dict(os.environ,{'GATEWAY_USERNAME':'admin','GATEWAY_PASSWORD':'old','MEDIA_ROOT':t,'DB_PATH':str(root/'jobs.db')}):
+                values=settings.load(p)
+                values.update(QB_URL='http://example.test:8085',QB_USERNAME='qb',QB_PASSWORD='private',CLOUD_HOSTS='cdn.example.test')
+                settings.save(p,values)
+                with TestClient(app) as a,patch('app.gateway.cloud_identity',side_effect=AssertionError('network forbidden')),patch('app.gateway.Gateway.upload_enabled',side_effect=AssertionError('network forbidden')),patch('app.web_cleanup.call',side_effect=AssertionError('socket forbidden')):
+                    h={'X-Gateway-Browser':'1','X-Gateway-Action':'1'}
+                    self.assertEqual(a.get('/api/settings/snapshot',headers=h).status_code,401)
+                    for _ in range(2):
+                        a.cookies.clear()
+                        self.assertEqual(a.post('/api/login',headers=h,json={'username':'admin','password':'old'}).status_code,200)
+                        d=a.get('/api/settings/snapshot',headers=h).json()
+                        self.assertEqual(d['values']['QB_URL'],'http://example.test:8085')
+                        self.assertEqual(d['values']['CLOUD_HOSTS'],'cdn.example.test')
+                        self.assertTrue(d['values']['QB_PASSWORD_SET'])
+                        self.assertNotIn('QB_PASSWORD',d['values'])
+                        self.assertEqual(d['username'],'admin')
+                        self.assertIn('egress',d)
