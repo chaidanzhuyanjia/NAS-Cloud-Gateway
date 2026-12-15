@@ -1,5 +1,7 @@
 # PROJECT_STATUS
 
+- 2026-12-15 全库迁移生产验收：功能aa02b72、修正测试证据表及历史目标索引3677caf；DSM本地Node跨页5001项测试通过，Python现行8模块87项全通过（plan11/store7/efficiency8/direct115 13/native115 10/upload_switch3/web_workbench19/auto_release16）；含5201文件完整扫描、10501条事务入队/取消/重启/失败全选及重试测试。候选镜像2523cb168149已构建并使用原四份Compose配置部署，仅重建gateway，旧镜像保留nas-cloud-gateway-rollback:before-3677caf；实际验证/health=ok、后台plan/start/submit/start/work接口和前端资源存在、cleanup available=true busy=false、socket正常。重启前无活动迁移及清理，现仍3 interrupted、74 released、178 seed_protected，10已确认分片及两个new检查点不变。未实际提交全库迁移，未删除任何文件；真实浏览器全库预览/提交及长任务最终验收待用户操作后核对。后台扫描票据为进程内状态、提交后的文件队列持久化；重启仍要求显式重试，不自动重放清理授权。
+
 - 2026-12-15 全库迁移：用户报告全选后超过5000文件被拒绝。去除源选择与计划5000上限、递归50000上限；按目录流式遍历，每256项上报后台扫描进度，预览与提交使用后台票据轮询（保留原同步API）；提交重新校验完整计划 revision，在单一SQLite事务内每500条入库，bulk模式不受原5000单请求/10000活动总量保护限制，普通低层API保留限额；所有待处理文件均可见、可取消，并继续由原2路轮询执行器、单路OSS载荷限速调度，不改断点续传和重启需显式重试安全规则。已核验保留做种精确跳过逻辑不变，并跳过当前相同源及目标的在途任务；冲突或计划变化拒绝整批。失败跨页选择/重试/删除不再受5000限制（非失败显式操作仍保留原50限制）。后台票据仅进程内保留，重启后需核对已持久化队列，不能宣称后台扫描跨重启恢复。新增5201文件扫描、10501文件队列/重启、5001源选择、后台API授权和状态回归。尚未执行本轮测试、构建及部署；需沿用DSM本地环境及四Compose配置，注意现有长上传。
 
 - 2026-12-15 用户明确要求直接重启，已使用四份原Compose配置仅重建gateway，部署28ac5fc候选镜像5db63deac8c9，宿主分支快进至71d2797（仅验收文档差异）。真实验证/health=ok、容器内新版picker静态资源存在、cleanup available=true busy=false、socket正常、旧清理容器未重启。重启前3条在途记录（1 queued、2 uploading），重启后按既有安全机制3 interrupted，10个已确认OSS分片及2个new检查点全部保留，74 released、178 seed_protected不变。未自动重放、未重新授权自动释放，用户可在失败页选三条重新自动迁移（原检查点续传）。未删除文件或变更QB。容器health初查为starting，真实浏览器刷新及最终迁移核验尚未验收。旧镜像保留nas-cloud-gateway-rollback:before-28ac5fc。
