@@ -25,6 +25,7 @@ run("sources.add('movies');renderPicker()");assert.equal(node('pickerSelectAll')
 run("sources=new Set(['TV/series','movies/film-00/ep.mkv']);renderPicker()");
 node('pickerSelectAll').onclick();assert.equal(count(),62);assert.equal(run("sources.has('movies/film-00/ep.mkv')"),false);
 run("sources=new Set(['TV/series']);pickRows=Array.from({length:5001},(_,i)=>({name:'f'+i,is_dir:true}));renderPicker()");
-node('pickerSelectAll').onclick();assert.equal(count(),1);assert.match(node('pickerBulkHint').textContent,/5000/);
+node('pickerSelectAll').onclick();assert.equal(count(),5002);
+node('pickerSelectAll').onclick();assert.equal(count(),1);
 run("pickerKind='target';pickReady=true");node('pickerSelectAll').onclick();assert.equal(count(),1);
-console.log('Picker cross-page selection PASS: 61 entries, search scope, deselection, overlapping parents, atomic capacity, target isolation');
+console.log('Picker cross-page selection PASS: 61 and 5001 entries, search scope, deselection, overlapping parents, target isolation');

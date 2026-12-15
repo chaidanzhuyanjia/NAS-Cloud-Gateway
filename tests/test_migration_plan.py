@@ -44,11 +44,24 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.plan(['TV/Show'])['skipped'], 2)
         with self.assertRaises(ValueError): self.plan(['TV/Show/outside'])
 
-    def test_queue_capacity_no_truncation(self):
-        for i in range(100): (self.root/'TV'/'Show'/(str(i)+'.mkv')).touch()
-        from unittest.mock import patch
-        with patch('app.migration_plan.MAX_JOBS',100):
-            with self.assertRaisesRegex(ValueError, '100'): self.plan(['TV/Show'])
+    def test_large_plan_no_truncation_and_progress(self):
+        for i in range(5200): (self.root/'TV'/'Show'/(str(i)+'.mkv')).touch()
+        updates=[]
+        result=build_plan(self.g,PlanRequest(sources=['TV/Show'],destination='Films'),lambda *x:updates.append(x))
+        self.assertEqual(result['count'],5201)
+        self.assertEqual(len(result['rows']),5201)
+        self.assertGreater(len(updates),10)
+        self.assertEqual(updates[-1][1],5201)
+
+    def test_skip_exact_active_target_but_reject_other_source(self):
+        from app.job_store import JobStore
+        self.g.store=store=JobStore(self.root/'jobs.sqlite');self.g.allow_upload=True
+        store.add('TV/Show/ep.mkv','Films/Show/ep.mkv','upload')
+        result=self.plan(['TV/Show'],mode='upload')
+        self.assertEqual(result['count'],0);self.assertEqual(result['active_skipped'],1)
+        self.assertEqual(self.plan(['TV/Show'],mode='verify')['count'],1)
+        store.add('other.mkv','Other/Show/ep.mkv','upload')
+        with self.assertRaisesRegex(ValueError,'另一迁移'):self.plan(['TV/Show'],dest='Other',mode='upload')
 
     def test_media_filter(self):
         (self.root/'TV'/'Show'/'poster.jpg').write_bytes(b'jpg')
@@ -146,7 +159,7 @@ class EndpointTests(unittest.TestCase):
             root = Path(tmp)
             (root/'a.mkv').write_bytes(b'abc')
             sent = []
-            g = SimpleNamespace(root=root, prefix='/115', ol=SimpleNamespace(base='http://openlist:5244', listing=lambda p,n: {'content':None, 'total':0}), allow_upload=False, submit=lambda jobs: sent.extend(jobs) or ['id'])
+            g = SimpleNamespace(root=root, prefix='/115', ol=SimpleNamespace(base='http://openlist:5244', listing=lambda p,n: {'content':None, 'total':0}), allow_upload=False, submit=lambda jobs,**kwargs: sent.extend(jobs) or ['id'])
             app = FastAPI()
             app.state.g = g
             app.state.config_lock = threading.Lock()
@@ -171,6 +184,20 @@ class EndpointTests(unittest.TestCase):
                 (root/'a.mkv').write_bytes(b'changed')
                 self.assertEqual(c.post('/api/migration/submit',headers=headers,json=data).status_code,409)
                 self.assertEqual(len(sent),1)
+                data.pop('revision')
+                ticket=c.post('/api/migration/plan/start',headers=headers,json=data)
+                self.assertEqual(ticket.status_code,202)
+                url='/api/migration/work/'+ticket.json()['id']
+                self.assertEqual(c.get(url).status_code,401)
+                status=c.get(url,headers=headers).json()
+                self.assertEqual(status['state'],'complete')
+                data['revision']=status['result']['revision']
+                ticket=c.post('/api/migration/submit/start',headers=headers,json=data)
+                self.assertEqual(ticket.status_code,202)
+                status=c.get('/api/migration/work/'+ticket.json()['id'],headers=headers).json()
+                self.assertEqual(status['state'],'complete')
+                self.assertEqual(status['result']['ids'],['id'])
+                self.assertEqual(len(sent),2)
 
 
 if __name__ == '__main__': unittest.main()

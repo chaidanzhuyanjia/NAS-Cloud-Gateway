@@ -122,10 +122,10 @@ class Gateway:
         return self.allow_upload and (self.egress_check is None or self.egress_check())
     def require_upload(self):
         if not self.upload_enabled(): raise ValueError('普通上传未启用：请核实当前115连接及限速配置')
-    def submit(self,jobs,*,replaces=(),auto_release=False,auto_duplicate=False):
+    def submit(self,jobs,*,replaces=(),auto_release=False,auto_duplicate=False,bulk=False):
         with maintenance_lock(self.store.path,create=True):
-            return self._submit(jobs,replaces=replaces,auto_release=auto_release,auto_duplicate=auto_duplicate)
-    def _submit(self,jobs,*,replaces=(),auto_release=False,auto_duplicate=False):
+            return self._submit(jobs,replaces=replaces,auto_release=auto_release,auto_duplicate=auto_duplicate,bulk=bulk)
+    def _submit(self,jobs,*,replaces=(),auto_release=False,auto_duplicate=False,bulk=False):
         if auto_release or auto_duplicate:
             from .web_cleanup import call
             if auto_duplicate and any(j.prompt_duplicate for j in jobs):raise ValueError('不能同时使用旧版重复提示与自动清理')
@@ -146,6 +146,7 @@ class Gateway:
             for j in normalized:fingerprint(safe_local(self.root,j.local))
             with self.lock:
                 kwargs={}
+                if bulk:kwargs['bulk']=True
                 if replaces:kwargs['replaces']=replaces
                 if auto_release or auto_duplicate:kwargs['auto_session']=self.auto_session
                 if auto_duplicate and not auto_release:kwargs['duplicate_only']=True
@@ -491,10 +492,10 @@ def retry_state(req:Request,b:RetryBatch):
         if b.mode not in ('rapid','verify','upload','original'):raise ValueError('请选择明确的重试模式')
         rows=g.store.retry_rows(b.state)
         jobs=[Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows]
-        return {'ids':g.submit(jobs,replaces=[x['id'] for x in rows]) if jobs else []}
+        return {'ids':g.submit(jobs,replaces=[x['id'] for x in rows],bulk=True) if jobs else []}
 
 class SelectedRetry(BaseModel):
-    ids: list[str] = Field(min_length=1,max_length=MAX_BATCH)
+    ids: list[str] = Field(min_length=1)
     failed_only: StrictBool = False
     mode: str
     expected_prefix: str
@@ -527,11 +528,12 @@ def retry_selected(req:Request,b:SelectedRetry):
             rows=ready
         kwargs={'replaces':[x['id'] for x in rows if x['state']!='verified']}
         if b.auto_release:kwargs['auto_release']=True
+        if b.failed_only:kwargs['bulk']=True
         jobs=[Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows]
         return {'ids':g.submit(jobs,**kwargs) if jobs else [],'superseded':superseded,'unavailable':unavailable}
 
 class RemoveRecords(BaseModel):
-    ids: list[str] | None = Field(default=None,max_length=MAX_BATCH)
+    ids: list[str] | None = Field(default=None)
     group: str | None = None
 
 @app.post('/api/jobs/remove-records',dependencies=[Depends(auth),Depends(mutation)])

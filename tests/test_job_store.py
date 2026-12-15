@@ -13,6 +13,24 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(ids),1200); self.assertEqual(self.store.active_count(),1200)
         a=self.store.page(100); b=self.store.page(100,100)
         self.assertEqual(a['total'],1200); self.assertFalse({r['id'] for r in a['rows']} & {r['id'] for r in b['rows']})
+    def test_bulk_queue_over_both_limits_and_restart(self):
+        from unittest.mock import patch
+        items=[(str(i),'cloud/'+str(i),'upload') for i in range(10501)]
+        with self.assertRaises(ValueError):self.store.add_many(items)
+        with patch('app.job_store.WRITE_BATCH',256):
+            ids=self.store.add_many(items,bulk=True,auto_session='session')
+        self.assertEqual(len(ids),10501)
+        self.assertEqual(self.store.active_count(),10501)
+        self.assertEqual(self.store.auto_summary('session'),{'pending':10501})
+        with self.assertRaises(ValueError):self.store.add_many([('new','new','verify'),('conflict','cloud/10500','verify')],bulk=True)
+        self.assertEqual(self.store.active_count(),10501)
+        self.assertEqual(self.store.cancel_queued(),10501)
+        self.assertEqual(self.store.active_count(),0)
+        ids=self.store.add_many(items,bulk=True)
+        reopened=JobStore(self.path)
+        self.assertEqual(len(reopened.failed_selection()),10501)
+        self.assertEqual(len(reopened.selected_retry(ids,'upload',failed_only=True)),10501)
+
     def test_atomic_duplicate_rejection(self):
         self.store.add('a','x','verify')
         for items in [[('b','y','verify'),('c','x','verify')],[('b','y','verify'),('c','y','verify')]]:

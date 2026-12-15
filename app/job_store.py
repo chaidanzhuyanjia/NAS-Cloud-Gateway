@@ -7,6 +7,7 @@ from pathlib import Path
 
 MAX_BATCH = 5000
 MAX_ACTIVE = 10000
+WRITE_BATCH = 500
 ACTIVE = ('queued', 'hashing', 'uploading', 'verifying')
 DUPLICATE_NOTICE = '云端已有相同文件；等待选择是否清理本地。'
 
@@ -39,10 +40,10 @@ class JobStore:
     def add(self, local, cloud, mode):
         return self.add_many([(local, cloud, mode)])[0]
 
-    def add_many(self, entries, *, replaces=(), auto_session=None, duplicate_only=False):
+    def add_many(self, entries, *, replaces=(), auto_session=None, duplicate_only=False, bulk=False):
         entries = list(entries)
         replaces=tuple(replaces)
-        if not 1 <= len(entries) <= MAX_BATCH:
+        if not entries or (not bulk and len(entries)>MAX_BATCH):
             raise ValueError(f'每批支持1至{MAX_BATCH}个文件；未提交任务')
         targets = [cloud for _, cloud, _ in entries]
         if len(set(targets)) != len(targets):
@@ -53,7 +54,7 @@ class JobStore:
             c.execute('begin immediate')
             try:
                 active = c.execute("select cloud from jobs where state in ('queued','hashing','uploading','verifying')").fetchall()
-                if len(active) + len(entries) > MAX_ACTIVE:
+                if not bulk and len(active) + len(entries) > MAX_ACTIVE:
                     raise ValueError('运行及排队任务容量不足；未提交任务')
                 if set(targets).intersection(r['cloud'] for r in active):
                     raise ValueError('目标已有排队或运行任务；未提交任务')
@@ -67,9 +68,13 @@ class JobStore:
                         raise ValueError('原重试记录已变化，请刷新')
                     c.execute('insert into jobs_archive select * from jobs where id=?',(ident,))
                     c.execute('delete from jobs where id=?',(ident,))
-                c.executemany('insert into jobs values(?,?,?,?,?,?,?,?,?)', [(i, local, cloud, mode, 'queued', 0, 0, '', now) for i, (local, cloud, mode) in zip(ids, entries)])
-                if auto_session:
-                    c.executemany("insert into auto_release(job_id,session,state) values(?,?,?)",[(i,auto_session,'pending_duplicate' if duplicate_only else 'pending') for i,(local,cloud,mode) in zip(ids,entries) if mode in ('rapid','upload')])
+                # Persist every accepted file in bounded SQL blocks, atomically.
+                # Queued rows are also the cleanup protection and restart ledger.
+                for start in range(0,len(entries),WRITE_BATCH):
+                    block=list(zip(ids[start:start+WRITE_BATCH],entries[start:start+WRITE_BATCH]))
+                    c.executemany('insert into jobs values(?,?,?,?,?,?,?,?,?)', ((i,local,cloud,mode,'queued',0,0,'',now) for i,(local,cloud,mode) in block))
+                    if auto_session:
+                        c.executemany("insert into auto_release(job_id,session,state) values(?,?,?)",((i,auto_session,'pending_duplicate' if duplicate_only else 'pending') for i,(local,cloud,mode) in block if mode in ('rapid','upload')))
                 c.commit()
             except BaseException:
                 c.rollback()
@@ -227,9 +232,12 @@ class JobStore:
                  and (n.updated>j.updated or (n.updated=j.updated and n.id>j.id)))
                 and not exists(select 1 from jobs_archive n where n.cloud=j.cloud
                  and (n.updated>j.updated or (n.updated=j.updated and n.id>j.id)))
-                order by j.updated,j.id limit ?""",(state,MAX_BATCH+1)).fetchall()
-        if len(rows)>MAX_BATCH:raise ValueError('超过批量重试上限，请分批处理')
+                order by j.updated,j.id""",(state,)).fetchall()
         return [dict(x) for x in rows]
+
+    def active_migrations(self):
+        with closing(self.db()) as c:
+            return {r['cloud']:dict(r) for r in c.execute("select id,local,cloud from jobs where state in ('queued','hashing','uploading','verifying')")}
 
     def protected_migrations(self,base):
         """Only the latest target record with matching persisted verification."""
@@ -250,12 +258,11 @@ class JobStore:
     def failed_selection(self):
         # A snapshot of explicit record IDs, independent of pagination/search.
         with closing(self.db()) as c:
-            rows=c.execute("select id from jobs where state in ('blocked','interrupted') order by updated,id limit ?",(MAX_BATCH+1,)).fetchall()
-        if len(rows)>MAX_BATCH:raise ValueError(f'失败记录超过每批{MAX_BATCH}项，请分批处理')
+            rows=c.execute("select id from jobs where state in ('blocked','interrupted') order by updated,id").fetchall()
         return [row['id'] for row in rows]
 
     def selected_retry(self,ids,mode,*,failed_only=False):
-        if not ids or len(ids)>(MAX_BATCH if failed_only else 50) or len(set(ids))!=len(ids):raise ValueError('请选择不同任务')
+        if not ids or (not failed_only and len(ids)>50) or len(set(ids))!=len(ids):raise ValueError('请选择不同任务')
         with closing(self.db()) as c:
             rows=[]
             c.execute('begin')
@@ -301,7 +308,7 @@ class JobStore:
         groups={'failed':('blocked','interrupted'),'missed':('missed',),'history':('cancelled',)}
         if (ids is None)==(group is None):raise ValueError('请选择明确的删除范围')
         if ids is not None:
-            if not ids or len(ids)>MAX_BATCH or len(set(ids))!=len(ids):raise ValueError(f'请选择1至{MAX_BATCH}条不同记录')
+            if not ids or len(set(ids))!=len(ids):raise ValueError('请选择不同任务记录')
             if any(not isinstance(x,str) or len(x)!=24 or any(c not in '0123456789abcdef' for c in x) for x in ids):raise ValueError('任务编号无效')
             # Stay below SQLite's legacy parameter limit, but commit once.
             scopes=[('id in ('+','.join('?' for _ in ids[i:i+200])+')',tuple(ids[i:i+200])) for i in range(0,len(ids),200)]

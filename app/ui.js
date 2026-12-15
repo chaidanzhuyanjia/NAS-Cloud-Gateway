@@ -14,7 +14,7 @@ let tab='migration',cfg=null,limits=null,space=null;
 let settingsGeneration=0,settingsReady=false,settingsDirty=false,settingsSaving=false,spaceRequest=null,spaceCheckedAt=0,spaceCheckedKey='';
 let sources=new Set(),destination=null,plan=null,planPage=0,selectionPage=0,migrationBusy=false;
 let pickerKind='source',sourcePath='',targetPath='',pickPath='',pickPage=1,localPage=0,pickRows=[],pickTotal=0,pickReady=false,pickGen=0;
-const SIZE=24,JOB_SIZE=12,FAILED_SELECTION_MAX=5000,SOURCE_SELECTION_MAX=5000;
+const SIZE=24,JOB_SIZE=12;
 let duplicateOnly=false;let group='working',jobOffset=0,spaceOffset=0,jobRows=[],selected=new Set(),taskBusy=false,taskRequest=null,taskReady=false,taskCounts=null,taskSignature='',previewId=null,spacePending=null,spaceSignature='';
 const stage={queued:'排队中',hashing:'检查文件',uploading:'迁移中',verifying:'云端核验',verified:'核验通过',missed:'等待上传',blocked:'需处理',interrupted:'已中断',cancelled:'已取消',isolated:'已隔离',released:'已释放',seed_protected:'已迁移·保留做种',cleanup_review:'需核对'};
 const categories=[['working','正在迁移'],['missed','等待上传'],['verified','待释放空间'],['isolation','隔离区'],['failed','迁移失败'],['history','已完成/保留']];
@@ -31,7 +31,7 @@ function renderMigration(){
  $('previewPlan').hidden=!!plan&&plan.count>0;$('submitPlan').hidden=!plan||!plan.count;
  const ready=cfg&&cfg.cloud_identity&&n&&destination!==null;
  $('previewPlan').disabled=!ready||migrationBusy;$('submitPlan').disabled=!ready||!plan?.count||migrationBusy;
- $('migrationHint').textContent=!cfg?.cloud_identity?'请先在设置中确认115授权':!n?'请选择群晖影视':destination===null?'请选择115保存位置':mode()==='upload'&&!cfg.upload_enabled?'开始前确认普通上传':plan?(plan.count?'确认后将加入迁移队列':'已迁移的做种文件已跳过，无需重复迁移；如需检查云端请选择仅核验'):'检查文件及保存位置';
+ $('migrationHint').textContent=!cfg?.cloud_identity?'请先在设置中确认115授权':!n?'请选择群晖影视':destination===null?'请选择115保存位置':mode()==='upload'&&!cfg.upload_enabled?'开始前确认普通上传':plan?(plan.count?'确认后将加入迁移队列':'所选文件已在队列或符合做种跳过条件，无需重复迁移；如需检查云端请选择仅核验'):'检查文件及保存位置';
  renderSelection();
 }
 function renderSelection(){const el=$('selectedSources');el.replaceChildren();if(!$('selectionDetails').open)return;const list=[...sources];selectionPage=Math.min(selectionPage,Math.max(0,Math.ceil(list.length/20)-1));for(const p of list.slice(selectionPage*20,selectionPage*20+20)){const row=N('div','selectionLine');row.append(N('span','',title(p)),B('移除',()=>{sources.delete(p);invalidate()}));el.append(row)}if(list.length>20){const pager=N('div','pager');pager.append(B('上一页',()=>{selectionPage=Math.max(0,selectionPage-1);renderSelection()}),N('span','',(selectionPage+1)+' / '+Math.ceil(list.length/20)),B('下一页',()=>{selectionPage=Math.min(Math.ceil(list.length/20)-1,selectionPage+1);renderSelection()}));el.append(pager)}}
@@ -40,11 +40,10 @@ for(const m of document.querySelectorAll('input[name=mode]'))m.onchange=invalida
 $('includeExtras').onchange=invalidate;$('autoRelease').onchange=invalidate;$('autoDuplicate').onchange=invalidate;
 function sourceAncestor(set,p){for(let i=p.lastIndexOf('/');i>0;i=p.lastIndexOf('/',i-1)){if(set.has(p.slice(0,i)))return true}return false}
 function pickerPaths(rows){return rows.map(x=>[pickPath,x.name].filter(Boolean).join('/'))}
-function updatePickerSelection(current,paths,max=SOURCE_SELECTION_MAX){
+function updatePickerSelection(current,paths){
  const next=new Set(current),all=[...new Set(paths)];if(!all.length)return next;
  if(all.every(p=>next.has(p))){for(const p of all)next.delete(p)}
  else {for(const p of all)if(!sourceAncestor(next,p))next.add(p);for(const p of next)if(sourceAncestor(next,p))next.delete(p)}
- if(next.size>max)throw Error('每批最多选择 '+max+' 项，请分批选择；未改变原选择');
  return next;
 }
 function applyPickerSelection(paths){try{sources=updatePickerSelection(sources,paths);$('pickerBulkHint').textContent='已迁移的做种文件在预览时自动跳过。';invalidate();renderPicker()}catch(e){$('pickerBulkHint').textContent=e.message;fail(e)}}
@@ -80,11 +79,21 @@ async function ensureUpload(){
  if(!await confirmAction('开启普通上传','仅在主动选择自动迁移或上传时发送文件内容。'+hint))return null;
  await api('/api/egress','PUT',{enabled:l.enabled,rate_kbps:l.configured_kbps,allow_upload:true});const updated=await readConfig();if(!updated.upload_enabled)throw Error('已保存上传许可，但115上传连接尚未就绪');return updated;
 }
+async function migrationWork(kind,data){
+ const started=await api('/api/migration/'+kind+'/start','POST',data);
+ for(;;){
+  const w=await api('/api/migration/work/'+encodeURIComponent(started.id));
+  if(w.state==='complete')return w.result;
+  if(w.state==='failed')throw Error(w.detail||'后台操作失败');
+  notice((kind==='plan'?'后台扫描中':'后台复核并提交中')+' · 已扫描 '+w.examined+' 项 · 待处理 '+w.count+' · 跳过做种 '+w.seed_skipped+' · 已在队列 '+w.active_skipped);
+  await new Promise(resolve=>setTimeout(resolve,650));
+ }
+}
 function planRequest(){return {sources:[...sources],destination,mode:mode(),include_extras:$('includeExtras').checked,auto_release:$('autoRelease').checked,auto_duplicate:$('autoDuplicate').checked}}
 function drawPlan(){const el=$('planRows');el.replaceChildren();if(!plan.count)el.append(N('div','empty','没有需要重复迁移的文件。'));for(const x of plan.rows.slice(planPage*30,planPage*30+30)){const row=N('div','selectionLine');row.append(N('span','',x.local+' → '+x.cloud),N('span','muted',fmt(x.size)));el.append(row)}$('planPage').textContent=(planPage+1)+' / '+Math.max(1,Math.ceil(plan.rows.length/30));$('planPrev').disabled=planPage===0;$('planNext').disabled=(planPage+1)*30>=plan.rows.length}
 $('planPrev').onclick=()=>{planPage--;drawPlan()};$('planNext').onclick=()=>{planPage++;drawPlan()};
-$('previewPlan').onclick=async()=>{if(migrationBusy)return;migrationBusy=true;renderMigration();try{if(mode()==='upload'&&!await ensureUpload())return;const request=planRequest();const d=await api('/api/migration/plan','POST',request);if(JSON.stringify(request)!==JSON.stringify(planRequest()))return;plan={...d,request};$('planPanel').hidden=false;$('planSummary').textContent=d.count+' 个文件 · '+fmt(d.logical_bytes)+(d.skipped?' · 跳过 '+d.skipped+' 项':'')+(d.seed_skipped?' · 已迁移、保留做种 '+d.seed_skipped+' 项（不重复迁移）':'')+(d.count&&d.auto_release?' · 自动释放已开启':'')+(d.count&&d.auto_duplicate?' · 重复影片自动清理':'');drawPlan();$('planPanel').scrollIntoView({block:'nearest'})}catch(e){fail(e)}finally{migrationBusy=false;renderMigration()}};
-$('submitPlan').onclick=async()=>{if(!plan?.count||migrationBusy)return;const data=plan;migrationBusy=true;renderMigration();try{const auto=data.request.auto_release||data.request.auto_duplicate;const scope=data.request.auto_release?'本次所有已核验且通过安全检查的影片':'本次目标位置已有相同内容且通过安全检查的影片';if(auto&&!await confirmAction('自动释放空间','每个文件完成核验后，将自动隔离并永久删除'+scope+'的本地文件，不再逐项确认。云端文件保留；做种文件完整保留，非做种的全部已确认影音硬链接也会清理。',['确认授权本次任务自动永久删除通过检查的本地影片','已暂停相关外部下载、整理和写入，并保持暂停直至自动释放结束'],true))return;const d=await api('/api/migration/submit','POST',{...data.request,revision:data.revision,release_confirmed:auto,writers_paused:auto});sources.clear();$('autoRelease').checked=false;$('autoDuplicate').checked=false;invalidate();group='working';duplicateOnly=false;jobOffset=0;selected.clear();go('tasks');notice('已加入 '+d.ids.length+' 个迁移任务')}catch(e){invalidate();fail(e)}finally{migrationBusy=false;renderMigration()}};
+$('previewPlan').onclick=async()=>{if(migrationBusy)return;migrationBusy=true;renderMigration();try{if(mode()==='upload'&&!await ensureUpload())return;const request=planRequest();const d=await migrationWork('plan',request);notice();if(JSON.stringify(request)!==JSON.stringify(planRequest()))return;plan={...d,request};$('planPanel').hidden=false;$('planSummary').textContent=d.count+' 个文件 · '+fmt(d.logical_bytes)+(d.skipped?' · 跳过 '+d.skipped+' 项':'')+(d.seed_skipped?' · 已迁移、保留做种 '+d.seed_skipped+' 项（不重复迁移）':'')+(d.active_skipped?' · 已在队列 '+d.active_skipped+' 项':'')+(d.count&&d.auto_release?' · 自动释放已开启':'')+(d.count&&d.auto_duplicate?' · 重复影片自动清理':'');drawPlan();$('planPanel').scrollIntoView({block:'nearest'})}catch(e){fail(e)}finally{migrationBusy=false;renderMigration()}};
+$('submitPlan').onclick=async()=>{if(!plan?.count||migrationBusy)return;const data=plan;migrationBusy=true;renderMigration();try{const auto=data.request.auto_release||data.request.auto_duplicate;const scope=data.request.auto_release?'本次所有已核验且通过安全检查的影片':'本次目标位置已有相同内容且通过安全检查的影片';if(auto&&!await confirmAction('自动释放空间','每个文件完成核验后，将自动隔离并永久删除'+scope+'的本地文件，不再逐项确认。云端文件保留；做种文件完整保留，非做种的全部已确认影音硬链接也会清理。',['确认授权本次任务自动永久删除通过检查的本地影片','已暂停相关外部下载、整理和写入，并保持暂停直至自动释放结束'],true))return;const d=await migrationWork('submit',{...data.request,revision:data.revision,release_confirmed:auto,writers_paused:auto});sources.clear();$('autoRelease').checked=false;$('autoDuplicate').checked=false;invalidate();group='working';duplicateOnly=false;jobOffset=0;selected.clear();go('tasks');notice('已加入 '+d.ids.length+' 个迁移任务')}catch(e){invalidate();fail(e)}finally{migrationBusy=false;renderMigration()}};
 function confirmAction(titleText,message,checks=[],danger=false){if($('confirmDialog').open)return Promise.resolve(false);return new Promise(resolve=>{const dialog=$('confirmDialog'),el=$('confirmItems');$('confirmTitle').textContent=titleText;$('confirmMessage').textContent=message;el.replaceChildren();const fields=checks.map(t=>{const l=N('label','check'),c=N('input');c.type='checkbox';l.append(c,N('span','',t));el.append(l);return c});const ok=$('confirmOk');ok.className=danger?'danger':'primary';ok.textContent=danger?'确认永久释放':'确认';const sync=()=>ok.disabled=!fields.every(c=>c.checked);fields.forEach(c=>c.onchange=sync);sync();let result=false;ok.onclick=()=>{if(!ok.disabled){result=true;dialog.close()}};$('confirmCancel').onclick=()=>dialog.close();dialog.onclose=()=>{dialog.onclose=null;resolve(result)};dialog.showModal()})}
 function abortTaskRead(){if(taskRequest){taskRequest.controller.abort();taskRequest=null}}
 function abortSpaceRead(){if(spaceRequest){spaceRequest.controller.abort();spaceRequest=null}spaceCheckedKey='';spaceCheckedAt=0}
@@ -122,7 +131,7 @@ function hasActiveMigration(){return ['queued','hashing','uploading','verifying'
 function updateSelection(){const failedTotal=(taskCounts?.blocked||0)+(taskCounts?.interrupted||0);$('selectAllFailed').hidden=group!=='failed';$('selectAllFailed').disabled=!taskReady||taskBusy||!failedTotal; $('selectAllFailed').textContent=selected.size&&selected.size===failedTotal?'清除全部选择':'全选全部 '+failedTotal+' 项';$('bulkRelease').hidden=group!=='verified'||duplicateOnly;$('bulkRelease').disabled=!taskReady||taskBusy||!space?.available||space?.busy||!!space?.readiness?.length||!(taskCounts?.verified>0);$('bulkRelease').textContent='清理全部 '+(taskCounts?.verified||0)+' 项';const list=shownJobs(jobRows).filter(x=>eligible(x));$('selectPage').checked=!!list.length&&list.every(x=>selected.has(x.id));$('taskSelected').textContent='已选 '+selected.size+' 项';$('taskPrimary').disabled=!taskReady||!selected.size||taskBusy||group==='verified'&&(!space?.available||space?.busy);$('selectPage').disabled=!taskReady||taskBusy||!list.length;$('retryRapid').disabled=!selected.size||taskBusy;$('retryRapid').hidden=group==='history'||group==='failed';$('retryVerify').disabled=!selected.size||taskBusy;$('archiveState').disabled=taskBusy;$('retryUpload').disabled=!selected.size||taskBusy;$('retryUpload').hidden=group==='history';$('retryRelease').hidden=!['missed','failed'].includes(group);$('retryRelease').disabled=!selected.size||taskBusy;$('deleteQuick').disabled=!selected.size||taskBusy}
 function shownJobs(rows){const term=$('taskSearch').value.trim().toLocaleLowerCase();return rows.filter(x=>!term||(x.local+' '+x.cloud+' '+x.detail).toLocaleLowerCase().includes(term))}
 function eligible(x){return ['verified','missed','blocked','interrupted','cancelled'].includes(x.state)&&['verified','missed','failed','history'].includes(group)}
-function selectionLimit(){return group==='failed'?FAILED_SELECTION_MAX:50}
+function selectionLimit(){return group==='failed'?Infinity:50}
 function toggleTask(x){if(taskBusy)return;if(selected.has(x.id))selected.delete(x.id);else if(selected.size<selectionLimit())selected.add(x.id);else{notice('每次最多处理'+selectionLimit()+'项',true);return}updateSelection()}
 $('selectPage').onchange=()=>{const rows=shownJobs(jobRows).filter(eligible);if($('selectPage').checked){for(const x of rows){if(selected.size>=selectionLimit())break;selected.add(x.id)}}else for(const x of rows)selected.delete(x.id);taskSignature='';drawTasks(jobRows);updateSelection()};
 $('selectAllFailed').onclick=async()=>{

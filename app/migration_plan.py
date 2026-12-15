@@ -4,11 +4,14 @@ import json
 import os
 import re
 import stat
+import secrets
+import threading
+import time
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool
 
-from .job_store import MAX_BATCH as MAX_JOBS
+SCAN_REPORT_INTERVAL = 256
 SYSTEM_NAMES = {'@eadir', '#recycle', '@tmp', '.snapshot', '.nas115-isolation'}
 MEDIA_SUFFIXES = set('.mkv .mp4 .m4v .avi .mov .wmv .flv .webm .ts .m2ts .mts .mpg .mpeg .rmvb .vob .iso .mp3 .flac .wav .aac .m4a .alac .ogg .opus .ape .dsf .dff .wma'.split())
 
@@ -16,7 +19,7 @@ MEDIA_SUFFIXES = set('.mkv .mp4 .m4v .avi .mov .wmv .flv .webm .ts .m2ts .mts .m
 VIDEO_SUFFIXES = set('.mkv .mp4 .m4v .avi .mov .wmv .flv .webm .ts .m2ts .mts .mpg .mpeg .rmvb .vob .iso'.split())
 
 class PlanRequest(BaseModel):
-    sources: list[str] = Field(min_length=1, max_length=MAX_JOBS)
+    sources: list[str] = Field(min_length=1)
     destination: str = Field(default='', max_length=2048)
     mode: str = 'verify'
     include_extras: bool = False
@@ -35,7 +38,17 @@ def excluded(name):
     return name.casefold() in SYSTEM_NAMES or 'immich' in name.casefold()
 
 
-def build_plan(g, data):
+def scan_tree(path, relative):
+    """Stream directory entries; only open ancestors, not a full directory stack."""
+    info=path.lstat()
+    yield path,relative,info
+    if stat.S_ISDIR(info.st_mode) and not excluded(path.name):
+        with os.scandir(path) as entries:
+            for entry in entries:
+                yield from scan_tree(Path(entry.path),relative+[entry.name])
+
+
+def build_plan(g, data, report=None):
     from .gateway import parts, safe_local, fingerprint, cloudpath
     if (data.auto_release or data.auto_duplicate) and data.mode=='verify':raise ValueError('仅核验模式不允许自动释放')
     if data.auto_duplicate and data.prompt_duplicate:raise ValueError('不能同时启用旧版重复提示与自动清理')
@@ -56,31 +69,22 @@ def build_plan(g, data):
     store=getattr(g,'store',None)
     protected=store.protected_migrations(cloud_base) if store is not None and data.mode!='verify' else {}
     protected_skips=[]
+    active_skips=[]
+    active=store.active_migrations() if store is not None and data.mode!='verify' else {}
     skipped = examined = 0
     for source in data.sources:
         segments = parts(source)
         if not segments or any(excluded(x) for x in segments):
             raise ValueError('请选择明确的本地文件或媒体文件夹')
         source_path = safe_local(root, source)
-        stack = [(source_path, [source_path.name])]
-        while stack:
-            path, relative = stack.pop()
+        for path,relative,info in scan_tree(source_path,[source_path.name]):
             examined += 1
-            if examined > 50000:
-                raise ValueError('目录扫描范围过大，请分目录选择')
-            info = path.lstat()
+            if report and examined%SCAN_REPORT_INTERVAL==0:
+                report(examined,len(rows),len(protected_skips),len(active_skips))
             if stat.S_ISLNK(info.st_mode) or excluded(path.name):
                 skipped += 1
                 continue
             if stat.S_ISDIR(info.st_mode):
-                with os.scandir(path) as entries:
-                    for entry in entries:
-                        if excluded(entry.name) or entry.is_symlink():
-                            skipped += 1
-                            continue
-                        if len(stack) >= 50000:
-                            raise ValueError('目录扫描范围过大，请分目录选择')
-                        stack.append((Path(entry.path), relative + [entry.name]))
                 continue
             if not stat.S_ISREG(info.st_mode):
                 skipped += 1
@@ -108,18 +112,22 @@ def build_plan(g, data):
                 if unchanged:
                     protected_skips.append((local,cloud,record['id'],fp))
                     continue
-            if len(rows) >= MAX_JOBS:
-                raise ValueError(f'每批最多{MAX_JOBS}个文件，请分批选择；没有提交任何任务')
+            if cloud in active:
+                if active[cloud]['local']!=local:
+                    raise ValueError('云端目标已被另一迁移任务占用，请核对目标目录')
+                active_skips.append((local,cloud,active[cloud]['id'],fp))
+                continue
             rows.append({'local': local, 'cloud': cloud, 'size': fp[2]})
             fingerprints.append((local, fp))
-    if not rows and not protected_skips:
+    if report:report(examined,len(rows),len(protected_skips),len(active_skips))
+    if not rows and not protected_skips and not active_skips:
         raise ValueError('所选目录没有可处理的普通文件')
     rows.sort(key=lambda r: r['local'])
     # The revision detects changes between preview and submission, not an authorization token.
     revision = hashlib.sha256(json.dumps([id(g), g.prefix, cloud_base, data.mode, data.include_extras, data.auto_release, data.prompt_duplicate, data.auto_duplicate, rows,
-                                          sorted(fingerprints),sorted(protected_skips)], ensure_ascii=False).encode()).hexdigest()
+                                          sorted(fingerprints),sorted(protected_skips),sorted(active_skips)], ensure_ascii=False).encode()).hexdigest()
     return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
-            'skipped': skipped, 'seed_skipped':len(protected_skips), 'revision': revision, 'cloud_prefix': g.prefix,
+            'skipped': skipped, 'seed_skipped':len(protected_skips), 'active_skipped':len(active_skips), 'examined':examined, 'revision': revision, 'cloud_prefix': g.prefix,
             'mode': data.mode, 'upload_enabled': upload_enabled, 'auto_release':data.auto_release, 'prompt_duplicate':data.prompt_duplicate, 'auto_duplicate':data.auto_duplicate,
             'note': '仅预览路径和逻辑文件大小；自动迁移和仅秒传可创建目标子目录；仅核验要求文件已存在。默认仅媒体文件；蓝光原盘完整结构须勾选全部文件。未校验文件内容，未上传或删除。'}
 
@@ -172,25 +180,79 @@ def install(app, auth, mutation):
     def mounts(req: Request):
         return {'directories': mount_status(req.app.state.g.root)}
 
+    def make_plan(g,data,report=None):
+        result=build_plan(g,data,report)
+        if result['count']:check_destination(g,data.destination)
+        return result
+
+    def enqueue(state,g,data,report=None):
+        with state.config_lock:
+            if state.g is not g:raise HTTPException(409,'网关配置已变化，请重新预览')
+            result=build_plan(g,data,report)
+            if result['revision']!=data.revision:raise HTTPException(409,'文件、在途任务或网关配置已变化，请重新预览')
+            if not result['count']:return {'ids':[],'seed_skipped':result['seed_skipped'],'active_skipped':result['active_skipped']}
+            if (data.auto_release or data.auto_duplicate) and not (data.release_confirmed and data.writers_paused):raise ValueError('须明确确认永久释放及暂停相关写入')
+            check_destination(g,data.destination)
+            jobs=[Job(local=r['local'],cloud=r['cloud'],mode=data.mode,prompt_duplicate=data.prompt_duplicate) for r in result['rows']]
+            kwargs={'bulk':True}
+            if data.auto_release:kwargs['auto_release']=True
+            if data.auto_duplicate:kwargs['auto_duplicate']=True
+            return {'ids':g.submit(jobs,**kwargs),'seed_skipped':result['seed_skipped'],'active_skipped':result['active_skipped']}
+
     @router.post('/plan', dependencies=[Depends(mutation)])
     def plan(req: Request, data: PlanRequest):
-        g = req.app.state.g
-        result = build_plan(g, data)
-        if result['count']:check_destination(g, data.destination)
-        return result
+        return make_plan(req.app.state.g,data)
 
     @router.post('/submit', dependencies=[Depends(mutation)], status_code=202)
     def submit(req: Request, data: SubmitRequest):
-        with req.app.state.config_lock:
-            g = req.app.state.g
-            result = build_plan(g, data)
-            if result['revision'] != data.revision:
-                raise HTTPException(409, '文件或网关配置已变化，请重新预览')
-            if not result['count']:return {'ids':[], 'seed_skipped':result['seed_skipped']}
-            check_destination(g, data.destination)
-            jobs = [Job(local=r['local'], cloud=r['cloud'], mode=data.mode,prompt_duplicate=data.prompt_duplicate) for r in result['rows']]
-            if (data.auto_release or data.auto_duplicate) and not (data.release_confirmed and data.writers_paused):raise ValueError('须明确确认永久释放及暂停相关写入')
-            if data.auto_duplicate:return {'ids':g.submit(jobs,auto_release=data.auto_release,auto_duplicate=True)}
-            return {'ids': g.submit(jobs,auto_release=True) if data.auto_release else g.submit(jobs)}
+        return enqueue(req.app.state,req.app.state.g,data)
+
+    # Background scan/submit tickets are process-local. The submitted file queue
+    # itself is durable SQLite; an expired preview never grants deletion authority.
+    work={}
+    lock=threading.Lock()
+    def launch(background,kind,fn):
+        ident=secrets.token_hex(16)
+        with lock:
+            expired=[k for k,v in work.items() if v['state']!='running' and time.monotonic()-v['finished']>900]
+            for k in expired:del work[k]
+            if sum(v['state']=='running' for v in work.values())>=2:
+                raise HTTPException(409,'已有后台扫描或提交，请稍后查看结果')
+            # Bound retained response memory without imposing any file-count limit.
+            finished=sorted((k for k in work if work[k]['state']!='running'),key=lambda k:work[k]['finished'])
+            for k in finished[:-3]:del work[k]
+            work[ident]={'state':'running','kind':kind,'examined':0,'count':0,'seed_skipped':0,'active_skipped':0}
+        def report(examined,count,seed,active):
+            with lock:work[ident].update(examined=examined,count=count,seed_skipped=seed,active_skipped=active)
+        def run():
+            try:
+                result=fn(report)
+                with lock:work[ident].update(state='complete',result=result,finished=time.monotonic())
+            except Exception as exc:
+                from .gateway import log_safe_failure
+                if isinstance(exc,HTTPException):detail=exc.detail
+                elif isinstance(exc,ValueError):detail=str(exc)
+                else:
+                    log_safe_failure('migration-background',exc)
+                    detail='后台操作未确认，请刷新任务页检查是否已提交；未自动重试'
+                with lock:work[ident].update(state='failed',detail=detail,finished=time.monotonic())
+        background.add_task(run)
+        return {'id':ident,'state':'running'}
+
+    @router.post('/plan/start',dependencies=[Depends(mutation)],status_code=202)
+    def plan_start(req:Request,data:PlanRequest,background:BackgroundTasks):
+        g=req.app.state.g
+        return launch(background,'plan',lambda report:make_plan(g,data,report))
+
+    @router.post('/submit/start',dependencies=[Depends(mutation)],status_code=202)
+    def submit_start(req:Request,data:SubmitRequest,background:BackgroundTasks):
+        state=req.app.state;g=state.g
+        return launch(background,'submit',lambda report:enqueue(state,g,data,report))
+
+    @router.get('/work/{ident}')
+    def work_status(ident:str):
+        with lock:
+            if ident not in work:raise HTTPException(404,'后台记录已过期或服务已重启；请刷新任务页核对')
+            return {k:v for k,v in work[ident].items() if k!='finished'}
 
     app.include_router(router)
