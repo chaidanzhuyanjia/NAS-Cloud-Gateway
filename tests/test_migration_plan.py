@@ -91,6 +91,32 @@ class PlanTests(unittest.TestCase):
         p.write_bytes(b'changed')
         self.assertEqual(self.plan(['TV/Show'],mode='upload')['count'],2)
 
+    def test_bulk_sources_skip_only_exact_verified_seed_targets(self):
+        from app.job_store import JobStore
+        from app.evidence import Evidence
+        from app.gateway import fingerprint
+        self.g.allow_upload=True
+        db=self.root/'jobs.sqlite';self.g.store=store=JobStore(db)
+        evidence=Evidence(db)
+        choices=[]
+        for i in range(61):
+            directory=self.root/'TV'/('Film%02d'%i);directory.mkdir()
+            f=directory/'movie.mkv';f.write_bytes(b'abc')
+            source=directory.relative_to(self.root).as_posix();choices.append(source)
+            if i<30:
+                local=source+'/movie.mkv';cloud='Films/'+directory.name+'/movie.mkv'
+                j=store.add(local,cloud,'upload');store.claim(j);store.update(j,'verified')
+                evidence.record(j,local,'/115/'+cloud,self.g.ol.base,fingerprint(f),'a'*40)
+                store.reconcile_cleanup({j:'seed_protected'})
+        plan=self.plan(choices,mode='upload')
+        self.assertEqual(plan['count'],31)
+        self.assertEqual(plan['seed_skipped'],30)
+        self.assertEqual(len(store.rows()),30)
+        single=self.plan(['TV/Film00/movie.mkv'],dest='Films/Film00',mode='upload')
+        self.assertEqual(single['count'],0);self.assertEqual(single['seed_skipped'],1)
+        self.assertEqual(self.plan(choices,mode='verify')['count'],61)
+        self.assertEqual(self.plan(choices,dest='Other',mode='upload')['count'],61)
+
     def test_newer_failed_target_does_not_reuse_old_seed_record(self):
         from app.job_store import JobStore
         from app.evidence import Evidence

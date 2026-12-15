@@ -27,3 +27,5 @@
 /* Keep the selected category stable; touch hover must not look like selection. */
 @media(hover:none){.category:not(.active):hover:not(:disabled){border-color:var(--line)}}
 #taskPageStatus{display:block;font-size:11px;margin-top:-6px}
+
+.pickerBulk{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px}.pickerBulk[hidden]{display:none}.pickerBulk .muted{font-size:12px;flex:1 1 190px}.pickerBulk button{font-size:13px;white-space:normal}

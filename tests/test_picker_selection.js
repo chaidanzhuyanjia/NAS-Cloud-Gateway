@@ -1,0 +1,30 @@
+// Offline execution of the production picker functions and event handlers.
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const nodes=new Map();
+function element(){return {textContent:'',value:'',hidden:false,disabled:false,open:false,children:[],append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},setAttribute(){},classList:{toggle(){}},showModal(){this.open=true},close(){this.open=false}}}
+const document={getElementById(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)},createElement:element,querySelectorAll(){return []},querySelector(){return {value:'upload'}}};
+const ctx=vm.createContext({document,console,URLSearchParams});
+const src=fs.readFileSync(path.join(__dirname,'../app/ui.js'),'utf8');
+const end=src.indexOf('async function ensureUpload()');assert.ok(end>0);
+vm.runInContext(src.slice(0,end),ctx);
+const run=s=>vm.runInContext(s,ctx),count=()=>run('sources.size'),node=id=>document.getElementById(id);
+run("pickerKind='source';pickPath='movies';pickReady=true;pickRows=Array.from({length:61},(_,i)=>({name:'film-'+String(i).padStart(2,'0'),is_dir:true}));renderPicker()");
+assert.equal(node('pickerSelectAll').textContent,'全选全部 61 项');
+node('pickerSelectPage').onclick();assert.equal(count(),24);
+node('pickerSelectAll').onclick();assert.equal(count(),61);
+run('localPage=2;renderPicker()');assert.equal(node('pickerSelectAll').textContent,'取消全选全部 61 项');
+run("choose('movies/film-60')");assert.equal(count(),60);
+node('pickerSelectAll').onclick();assert.equal(count(),61);
+node('pickerSelectAll').onclick();assert.equal(count(),0);
+run("sources.add('TV/series');renderPicker()");
+node('fileSearch').value='film-1';node('fileSearch').oninput();assert.equal(node('pickerSelectAll').textContent,'全选搜索结果 10 项');
+node('pickerSelectAll').onclick();assert.equal(count(),11);
+node('pickerSelectAll').onclick();assert.equal(count(),1);
+node('fileSearch').value='';node('fileSearch').oninput();
+run("sources.add('movies');renderPicker()");assert.equal(node('pickerSelectAll').disabled,true);node('pickerSelectAll').onclick();assert.equal(count(),2);
+run("sources=new Set(['TV/series','movies/film-00/ep.mkv']);renderPicker()");
+node('pickerSelectAll').onclick();assert.equal(count(),62);assert.equal(run("sources.has('movies/film-00/ep.mkv')"),false);
+run("sources=new Set(['TV/series']);pickRows=Array.from({length:5001},(_,i)=>({name:'f'+i,is_dir:true}));renderPicker()");
+node('pickerSelectAll').onclick();assert.equal(count(),1);assert.match(node('pickerBulkHint').textContent,/5000/);
+run("pickerKind='target';pickReady=true");node('pickerSelectAll').onclick();assert.equal(count(),1);
+console.log('Picker cross-page selection PASS: 61 entries, search scope, deselection, overlapping parents, atomic capacity, target isolation');

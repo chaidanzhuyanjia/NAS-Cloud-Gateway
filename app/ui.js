@@ -14,7 +14,7 @@ let tab='migration',cfg=null,limits=null,space=null;
 let settingsGeneration=0,settingsReady=false,settingsDirty=false,settingsSaving=false,spaceRequest=null,spaceCheckedAt=0,spaceCheckedKey='';
 let sources=new Set(),destination=null,plan=null,planPage=0,selectionPage=0,migrationBusy=false;
 let pickerKind='source',sourcePath='',targetPath='',pickPath='',pickPage=1,localPage=0,pickRows=[],pickTotal=0,pickReady=false,pickGen=0;
-const SIZE=24,JOB_SIZE=12,FAILED_SELECTION_MAX=5000;
+const SIZE=24,JOB_SIZE=12,FAILED_SELECTION_MAX=5000,SOURCE_SELECTION_MAX=5000;
 let duplicateOnly=false;let group='working',jobOffset=0,spaceOffset=0,jobRows=[],selected=new Set(),taskBusy=false,taskRequest=null,taskReady=false,taskCounts=null,taskSignature='',previewId=null,spacePending=null,spaceSignature='';
 const stage={queued:'排队中',hashing:'检查文件',uploading:'迁移中',verifying:'云端核验',verified:'核验通过',missed:'等待上传',blocked:'需处理',interrupted:'已中断',cancelled:'已取消',isolated:'已隔离',released:'已释放',seed_protected:'已迁移·保留做种',cleanup_review:'需核对'};
 const categories=[['working','正在迁移'],['missed','等待上传'],['verified','待释放空间'],['isolation','隔离区'],['failed','迁移失败'],['history','已完成/保留']];
@@ -38,17 +38,39 @@ function renderSelection(){const el=$('selectedSources');el.replaceChildren();if
 $('selectionDetails').ontoggle=renderSelection;$('clearSources').onclick=()=>{sources.clear();invalidate()};
 for(const m of document.querySelectorAll('input[name=mode]'))m.onchange=invalidate;
 $('includeExtras').onchange=invalidate;$('autoRelease').onchange=invalidate;$('autoDuplicate').onchange=invalidate;
-function choose(p){if(sources.has(p))sources.delete(p);else{if([...sources].some(x=>p.startsWith(x+'/')))return;for(const x of [...sources])if(x.startsWith(p+'/'))sources.delete(x);sources.add(p)}invalidate();renderPicker()}
-function openPicker(k){pickerKind=k;pickPath=k==='source'?sourcePath:targetPath;pickPage=1;localPage=0;$('fileSearch').value='';$('pickerTitle').textContent=k==='source'?'选择群晖影视':'选择115保存位置';$('pickerDone').textContent=k==='source'?'完成选择':'保存到这里';$('pickerSelectPage').hidden=k!=='source';if(!$('picker').open)$('picker').showModal();loadPicker().catch(fail)}
+function sourceAncestor(set,p){for(let i=p.lastIndexOf('/');i>0;i=p.lastIndexOf('/',i-1)){if(set.has(p.slice(0,i)))return true}return false}
+function pickerPaths(rows){return rows.map(x=>[pickPath,x.name].filter(Boolean).join('/'))}
+function updatePickerSelection(current,paths,max=SOURCE_SELECTION_MAX){
+ const next=new Set(current),all=[...new Set(paths)];if(!all.length)return next;
+ if(all.every(p=>next.has(p))){for(const p of all)next.delete(p)}
+ else {for(const p of all)if(!sourceAncestor(next,p))next.add(p);for(const p of next)if(sourceAncestor(next,p))next.delete(p)}
+ if(next.size>max)throw Error('每批最多选择 '+max+' 项，请分批选择；未改变原选择');
+ return next;
+}
+function applyPickerSelection(paths){try{sources=updatePickerSelection(sources,paths);$('pickerBulkHint').textContent='已迁移的做种文件在预览时自动跳过。';invalidate();renderPicker()}catch(e){$('pickerBulkHint').textContent=e.message;fail(e)}}
+function choose(p){if(sourceAncestor(sources,p))return;applyPickerSelection([p])}
+function updatePickerBulk(rows,shown){
+ const all=pickerPaths(rows),page=pickerPaths(shown);
+ const inherited=list=>list.length>0&&list.every(p=>sourceAncestor(sources,p));
+ const checked=list=>list.length>0&&list.every(p=>sources.has(p));
+ const allBtn=$('pickerSelectAll'),pageBtn=$('pickerSelectPage');
+ allBtn.disabled=!pickReady||!all.length||inherited(all);
+ pageBtn.disabled=!pickReady||!page.length||inherited(page);
+ const filtered=!!$('fileSearch').value.trim(),scope=filtered?'搜索结果':'全部';
+ allBtn.textContent=inherited(all)?'已包含在上级选择':(checked(all)?'取消全选':'全选')+scope+' '+all.length+' 项';
+ pageBtn.textContent=inherited(page)?'已包含':checked(page)?'取消本页':'全选本页';
+}
+function openPicker(k){pickerKind=k;pickPath=k==='source'?sourcePath:targetPath;pickPage=1;localPage=0;$('fileSearch').value='';$('pickerTitle').textContent=k==='source'?'选择群晖影视':'选择115保存位置';$('pickerDone').textContent=k==='source'?'完成选择':'保存到这里';$('pickerSelectPage').hidden=k!=='source';$('pickerBulk').hidden=k!=='source';$('pickerBulkHint').textContent='已迁移的做种文件在预览时自动跳过。';if(!$('picker').open)$('picker').showModal();loadPicker().catch(fail)}
 $('browseSource').onclick=()=>openPicker('source');$('browseTarget').onclick=()=>openPicker('target');$('closePicker').onclick=()=>$('picker').close();
 function visibleFiles(){const s=$('fileSearch').value.toLocaleLowerCase().trim();return pickRows.filter(x=>(pickerKind==='source'||x.is_dir)&&x.name.toLocaleLowerCase().includes(s))}
 function changeFolder(p){pickPath=p;pickPage=1;localPage=0;$('fileSearch').value='';loadPicker().catch(fail)}
 async function loadPicker(){const gen=++pickGen;pickReady=false;pickRows=[];renderPicker();$('pickerPath').textContent=(pickerKind==='source'?'群晖':'115')+' / '+(pickPath||'根目录');$('up').disabled=!pickPath;try{const d=await api('/api/list?'+q({source:pickerKind==='source'?'local':'cloud',path:pickPath,page:pickPage}));if(gen!==pickGen||!$('picker').open)return;pickRows=d.content||[];pickTotal=typeof d.total==='number'?d.total:pickRows.length;pickReady=true;renderPicker()}catch(e){if(gen===pickGen)$('entries').replaceChildren(N('div','empty','目录读取失败，请关闭后重试'));throw e}}
-function renderPicker(){const el=$('entries');el.replaceChildren();const rows=visibleFiles();localPage=Math.min(localPage,Math.max(0,Math.ceil(rows.length/SIZE)-1));const shown=rows.slice(localPage*SIZE,localPage*SIZE+SIZE);for(const x of shown){const p=[pickPath,x.name].filter(Boolean).join('/'),selected=sources.has(p),included=[...sources].some(y=>p.startsWith(y+'/'));const tile=N('div','fileTile'+(pickerKind==='source'&&(selected||included)?' selected':''));const btn=B('',()=>x.is_dir?changeFolder(p):choose(p),'tileMain');btn.title=x.name;btn.append(N('span',x.is_dir?'folderIcon':'documentIcon'),N('span','tileName',title(p)));if(!x.is_dir)btn.append(N('span','tileSize',fmt(x.size)));tile.append(btn);if(pickerKind==='source'){const b=B(selected||included?'✓':'+',()=>choose(p),'tileCheck');b.setAttribute('aria-pressed',String(selected||included));b.setAttribute('aria-label',(selected?'取消选择':'选择')+x.name);b.disabled=included;tile.append(b)}el.append(tile)}if(!shown.length)el.append(N('div','empty',pickReady?'当前页没有符合条件的文件':'正在读取…'));const pages=Math.max(1,Math.ceil(rows.length/SIZE));$('pickerPage').textContent=pickerKind==='source'?rows.length+' 项 · '+(localPage+1)+' / '+pages:'云端第 '+pickPage+' 页 · '+(localPage+1)+' / '+pages;$('prev').disabled=!pickReady||(!localPage&&(pickerKind==='source'||pickPage===1));$('next').disabled=!pickReady||((localPage+1)*SIZE>=rows.length&&(pickerKind==='source'||pickPage*100>=pickTotal));$('pickerSelectPage').disabled=!pickReady||!shown.length;$('pickerSelectPage').textContent=shown.length&&shown.every(x=>sources.has([pickPath,x.name].filter(Boolean).join('/')))?'取消全选':'全选本页';$('pickerCount').textContent=pickerKind==='source'?'已选 '+sources.size+' 项':'保存位置：'+leaf(pickPath);$('pickerDone').disabled=!pickReady}
+function renderPicker(){const el=$('entries');el.replaceChildren();const rows=visibleFiles();localPage=Math.min(localPage,Math.max(0,Math.ceil(rows.length/SIZE)-1));const shown=rows.slice(localPage*SIZE,localPage*SIZE+SIZE);for(const x of shown){const p=[pickPath,x.name].filter(Boolean).join('/'),selected=sources.has(p),included=sourceAncestor(sources,p);const tile=N('div','fileTile'+(pickerKind==='source'&&(selected||included)?' selected':''));const btn=B('',()=>x.is_dir?changeFolder(p):choose(p),'tileMain');btn.title=x.name;btn.append(N('span',x.is_dir?'folderIcon':'documentIcon'),N('span','tileName',title(p)));if(!x.is_dir)btn.append(N('span','tileSize',fmt(x.size)));tile.append(btn);if(pickerKind==='source'){const b=B(selected||included?'✓':'+',()=>choose(p),'tileCheck');b.setAttribute('aria-pressed',String(selected||included));b.setAttribute('aria-label',(selected?'取消选择':'选择')+x.name);b.disabled=included;tile.append(b)}el.append(tile)}if(!shown.length)el.append(N('div','empty',pickReady?'当前页没有符合条件的文件':'正在读取…'));const pages=Math.max(1,Math.ceil(rows.length/SIZE));$('pickerPage').textContent=pickerKind==='source'?rows.length+' 项 · '+(localPage+1)+' / '+pages:'云端第 '+pickPage+' 页 · '+(localPage+1)+' / '+pages;$('prev').disabled=!pickReady||(!localPage&&(pickerKind==='source'||pickPage===1));$('next').disabled=!pickReady||((localPage+1)*SIZE>=rows.length&&(pickerKind==='source'||pickPage*100>=pickTotal));if(pickerKind==='source')updatePickerBulk(rows,shown);$('pickerCount').textContent=pickerKind==='source'?'已选 '+sources.size+' 项':'保存位置：'+leaf(pickPath);$('pickerDone').disabled=!pickReady}
 $('fileSearch').oninput=()=>{localPage=0;renderPicker()};$('up').onclick=()=>changeFolder(pickPath.split('/').slice(0,-1).join('/'));
 $('prev').onclick=()=>{if(localPage){localPage--;renderPicker()}else if(pickPage>1){pickPage--;loadPicker().catch(fail)}};
 $('next').onclick=()=>{if((localPage+1)*SIZE<visibleFiles().length){localPage++;renderPicker()}else{pickPage++;localPage=0;loadPicker().catch(fail)}};
-$('pickerSelectPage').onclick=()=>{const all=visibleFiles().slice(localPage*SIZE,localPage*SIZE+SIZE).map(x=>[pickPath,x.name].filter(Boolean).join('/'));const remove=all.every(p=>sources.has(p));for(const p of all){if(remove)sources.delete(p);else if(![...sources].some(x=>p.startsWith(x+'/'))){for(const x of [...sources])if(x.startsWith(p+'/'))sources.delete(x);sources.add(p)}}invalidate();renderPicker()};
+$('pickerSelectPage').onclick=()=>{if(pickerKind==='source'&&pickReady&&!$('pickerSelectPage').disabled)applyPickerSelection(pickerPaths(visibleFiles().slice(localPage*SIZE,localPage*SIZE+SIZE)))};
+$('pickerSelectAll').onclick=()=>{if(pickerKind==='source'&&pickReady&&!$('pickerSelectAll').disabled)applyPickerSelection(pickerPaths(visibleFiles()))};
 $('pickerDone').onclick=()=>{if(!pickReady)return;if(pickerKind==='source')sourcePath=pickPath;else{targetPath=pickPath;destination=pickPath}invalidate();$('picker').close()};
 async function ensureUpload(){
  const c=await readConfig();if(c.upload_enabled)return c;
