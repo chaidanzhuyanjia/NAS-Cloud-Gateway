@@ -72,6 +72,26 @@ def callback_headers(info):
     return {'x-oss-callback':base64.b64encode(c['callback'].encode()).decode(),
             'x-oss-callback-var':base64.b64encode(c['callback_var'].encode()).decode()}
 
+def upload_task_code(value):
+    """Upload scheduling ID is opaque, not the 17-character playback pickcode."""
+    return isinstance(value,str) and re.fullmatch(r'[!-~]{1,256}',value) is not None
+
+def upload_identity(info,cid):
+    """Validate scheduling identity, never log or display returned credentials."""
+    pc,bucket,obj=info.get('pick_code'),info.get('bucket'),info.get('object')
+    code=info.get('code')
+    code=str(code) if type(code) is int and 0<=code<=999999999999 else 'unknown'
+    suffix='（115调度码 '+code+'）'
+    if info.get('target') not in (None,'','U_1_'+cid):
+        raise ValueError('115上传调度目标不一致，禁止上传'+suffix)
+    if pc is None or pc=='':
+        raise ValueError('115未提供上传任务编号；请检查会员单文件限制、剩余容量或上传权限'+suffix)
+    if not upload_task_code(pc):
+        raise ValueError('115上传任务编号格式异常'+suffix)
+    if not isinstance(bucket,str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,61}[a-z0-9]',bucket) or not isinstance(obj,str) or not obj or any(ord(c)<32 for c in obj):
+        raise ValueError('115未提供有效OSS上传对象；未发送文件内容'+suffix)
+    return pc,bucket,obj
+
 class UploadJournal:
     """One checkpoint per account/root/target; refuse a changed local source."""
     def __init__(self,directory,identity,path,fp,digest):
@@ -356,11 +376,12 @@ class NativeCloud:
                     raise ValueError('已有分片上传记录，请使用自动迁移继续')
                 if record.get('phase') in ('completing','awaiting_verification'):
                     return '此前分片完成请求已发送，仅重新核验'
-                if record.get('phase') not in ('new','parts') or not PICK.fullmatch(str(record.get('pick_code',''))):
+                if record.get('phase') not in ('new','parts') or not upload_task_code(record.get('pick_code')):
                     raise ValueError('此前分片初始化结果不明确，未重新创建')
                 info=self.native.request('POST','/open/upload/resume',data={'file_size':str(fp[2]),'target':'U_1_'+cid,'fileid':digest.upper(),'pick_code':record['pick_code']}).get('data')
                 if not isinstance(info,dict) or info.get('bucket')!=record.get('bucket') or info.get('object')!=record.get('object') or info.get('pick_code')!=record['pick_code']:
                     raise ValueError('115续传对象与原记录不一致')
+                upload_identity(info,cid)
             else:
                 info=self.native.initialize(cid,name,p,fp,digest)
                 if info.get('status')==2:return '115原生秒传命中（未传文件内容）'
@@ -368,16 +389,15 @@ class NativeCloud:
                 if rapid_only:
                     # init may create an unfinished cloud entry. Preserve its exact identity
                     # so a later, explicit upload can resume without replacing another file.
-                    pc,bucket,obj=info.get('pick_code'),info.get('bucket'),info.get('object')
-                    if journal and isinstance(pc,str) and PICK.fullmatch(pc) and isinstance(bucket,str) and bucket and isinstance(obj,str) and obj:
-                        journal.write(phase='new',rapid_miss=True,pick_code=pc,bucket=bucket,object=obj)
+                    if journal:
+                        try:pc,bucket,obj=upload_identity(info,cid)
+                        except ValueError:pass # no safe identity to persist; no payload
+                        else:journal.write(phase='new',rapid_miss=True,pick_code=pc,bucket=bucket,object=obj)
                     raise RapidMiss('115秒传未命中，未传文件内容')
             # Persist the cloud identity before waiting for the payload lane.
             # A restart while waiting must not lose a successful initialization.
             if journal and not record:
-                pc,bucket,obj=info.get('pick_code'),info.get('bucket'),info.get('object')
-                if not isinstance(pc,str) or not PICK.fullmatch(pc) or not isinstance(bucket,str) or not bucket or not isinstance(obj,str) or not obj:
-                    raise ValueError('115未返回有效续传对象')
+                pc,bucket,obj=upload_identity(info,cid)
                 journal.write(phase='new',pick_code=pc,bucket=bucket,object=obj)
         # One actual payload stream preserves the configured total rate.
         with self._upload_lock:

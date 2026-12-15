@@ -14,7 +14,7 @@ class NativeTests(unittest.TestCase):
             def handler(r):
                 self.assertEqual(str(r.url),'https://proapi.115.com/open/upload/init')
                 self.assertEqual(r.headers['authorization'],'Bearer test'); form=parse_qs(r.content.decode()); calls.append(form)
-                self.assertEqual(form['fileid'],[digest.upper()]); self.assertEqual(form['preid'],[digest.upper()]); self.assertEqual(form['target'],['U_1_1'])
+                self.assertEqual(form['fileid'],[digest.upper()]); self.assertEqual(form['preid'],[digest.upper()]); self.assertEqual(form['target'],['U_1_1']); self.assertEqual(form['topupload'],['0'])
                 if len(calls)==1: return httpx.Response(200,json={'state':True,'data':{'status':7,'sign_key':'k','sign_check':'1-3'}})
                 self.assertEqual(form['sign_val'],[hashlib.sha1(b'bcd').hexdigest().upper()]); return httpx.Response(200,json={'state':True,'data':{'status':2}})
             n=Native115('test','1',httpx.MockTransport(handler)); self.assertEqual(n.rapid('1','a',p,fp,digest),'rapid_hit'); self.assertEqual(len(calls),2)

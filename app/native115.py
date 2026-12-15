@@ -157,7 +157,7 @@ class Native115:
         if fingerprint(p)!=fp or fp[2]<=0 or not SHA.fullmatch(digest): raise ValueError('本地文件状态或哈希异常')
         with p.open('rb') as f:
             pre=self.preid_for(p,fp) if self.preid_for else hashlib.sha1(f.read(128*1024)).hexdigest().upper()
-            form={'file_name':name,'file_size':str(fp[2]),'target':'U_1_'+cid,'fileid':digest.upper(),'preid':pre}
+            form={'file_name':name,'file_size':str(fp[2]),'target':'U_1_'+cid,'fileid':digest.upper(),'preid':pre,'topupload':'0'}
             def init():
                 if fingerprint(p)!=fp: raise ValueError('本地文件已变化')
                 data=self.request('POST','/open/upload/init',data=form).get('data')

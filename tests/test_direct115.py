@@ -84,6 +84,54 @@ class Direct115Tests(unittest.TestCase):
                 c.transfer('/115/a',p,fp,digest,lambda n:None)
                 upload.return_value.upload.assert_called_once()
                 self.assertEqual(c.native.initialize.call_count,1)
+    def test_upload_scheduler_id_is_not_playback_pickcode(self):
+        from app.pan_tokens import Tokens
+        from app.native115 import PICK,RapidMiss
+        from app.direct115 import upload_identity
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'a';p.write_bytes(b'abc');fp=fingerprint(p);digest=hashlib.sha1(b'abc').hexdigest()
+            c=NativeCloud(self.config(),tokens=Tokens(Path(t)/'tokens.json'));c._uid='123'
+            c.native=Mock();c.native.cid='0';c.native.entries.return_value={}
+            pc='upload-task-'+('a'*32)
+            self.assertIsNone(PICK.fullmatch(pc))
+            info={'status':1,'code':0,'pick_code':pc,'bucket':'bucket','object':'obj','target':'U_1_0'}
+            c.native.initialize.return_value=info
+            with patch('app.direct115.OSSUpload') as upload:
+                with self.assertRaises(RapidMiss):
+                    c.rapid_only('/115/a',p,fp,digest)
+                upload.assert_not_called()
+                self.assertEqual(c.journal('/115/a',fp,digest).data['pick_code'],pc)
+                c.native.entries.return_value={'a':{'fc':'1','fta':'0','pc':pc}}
+                c.native.request.return_value={'data':info}
+                c.transfer('/115/a',p,fp,digest,lambda n:None)
+                upload.return_value.upload.assert_called_once()
+                self.assertEqual(c.native.request.call_args.kwargs['data']['pick_code'],pc)
+                self.assertEqual(c.native.initialize.call_count,1)
+                c.native.request.return_value={'data':dict(info,target='U_1_9')}
+                with self.assertRaisesRegex(ValueError,'目标不一致'):
+                    c.transfer('/115/a',p,fp,digest,lambda n:None)
+                self.assertEqual(upload.return_value.upload.call_count,1)
+            for changes,reason in [
+                ({'pick_code':''},'未提供上传任务编号'),
+                ({'pick_code':123},'编号格式异常'),
+                ({'pick_code':'bad\\ncode'},'编号格式异常'),
+                ({'pick_code':'x'*257},'编号格式异常'),
+                ({'bucket':''},'有效OSS上传对象'),
+                ({'object':''},'有效OSS上传对象'),
+                ({'target':'U_1_7'},'目标不一致'),
+            ]:
+                with self.subTest(changes=changes):
+                    with self.assertRaisesRegex(ValueError,reason) as exc:
+                        upload_identity(dict(info,**changes),'0')
+                    self.assertNotIn(pc,str(exc.exception))
+            with patch('app.direct115.OSSUpload') as upload:
+                c.native.entries.return_value={}
+                c.native.initialize.return_value=dict(info,pick_code='')
+                with self.assertRaisesRegex(ValueError,'未提供上传任务编号'):
+                    c.transfer('/115/b',p,fp,digest,lambda n:None)
+                upload.assert_not_called()
+                self.assertIsNone(c.journal('/115/b',fp,digest).data)
+
     def test_limiter_and_endpoint(self):
         import io
         delays=[];progress=[]
