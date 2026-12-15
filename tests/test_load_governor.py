@@ -3,7 +3,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from app.batch_scheduler import BatchScheduler
-from app.load_governor import LoadGovernor,LOW_SAMPLES,DEFAULT_WORKERS
+from app.load_governor import LoadGovernor,LOW_SAMPLES,DEFAULT_WORKERS,RECOVERY_SAMPLES
 
 class FakeScheduler:
     workers=DEFAULT_WORKERS
@@ -21,14 +21,38 @@ class GovernorTests(unittest.TestCase):
         gov.tick();self.assertEqual(sched.workers,6)
         for _ in range(LOW_SAMPLES):gov.tick()
         self.assertEqual(sched.workers,8)
-        sample['io']=.2;gov.tick();self.assertEqual(sched.workers,2)
+        sample['io']=.26;gov.tick();self.assertEqual(sched.workers,2)
         self.assertEqual(gov.state['reason'],'pressure')
         sample['io']=.01
-        for _ in range(LOW_SAMPLES):gov.tick()
+        for _ in range(RECOVERY_SAMPLES):gov.tick()
         self.assertEqual(sched.workers,4)
         sample['available_kb']=500000;gov.tick()
         self.assertEqual(sched.workers,2)
         self.assertEqual(gov.state['reason'],'memory')
+
+    def test_io_hysteresis_and_recovery(self):
+        sched=FakeScheduler()
+        sample={'cpu':.2,'io':.159,'load':.4,'memory':.6,'available_kb':6000000}
+        gov=LoadGovernor(sched,lambda:sample)
+        for _ in range(12):gov.tick()
+        self.assertEqual(sched.workers,4)
+        sample['io']=.25;gov.tick();self.assertEqual(sched.workers,4)
+        sample['io']=.251;gov.tick();self.assertEqual(sched.workers,2)
+        for io in (.25,.20,.15):
+            sample['io']=io
+            for _ in range(RECOVERY_SAMPLES+1):gov.tick()
+            self.assertEqual(sched.workers,2)
+        sample['io']=.14
+        for _ in range(RECOVERY_SAMPLES-1):gov.tick()
+        self.assertEqual(sched.workers,2)
+        sample['io']=.16;gov.tick()
+        sample['io']=.14
+        for _ in range(RECOVERY_SAMPLES-1):gov.tick()
+        self.assertEqual(sched.workers,2)
+        gov.tick();self.assertEqual(sched.workers,4)
+        for _ in range(LOW_SAMPLES+1):gov.tick()
+        self.assertEqual(sched.workers,4)
+        sample['cpu']=.71;gov.tick();self.assertEqual(sched.workers,2)
 
     def test_idle_and_invalid_sample_do_not_accelerate(self):
         sched=FakeScheduler();sched.busy=False
