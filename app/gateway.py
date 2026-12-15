@@ -392,6 +392,10 @@ def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
     g=req.app.state.g
     return {**g.store.page(limit,offset,state),'paused':g.store.paused(),'auto_release':g.store.auto_summary(g.auto_session)}
 
+@app.get('/api/jobs/failed-selection',dependencies=[Depends(auth)])
+def failed_selection(req:Request):
+    return {'ids':req.app.state.g.store.failed_selection()}
+
 @app.post('/api/jobs/{ident}/keep-local',dependencies=[Depends(auth),Depends(mutation)])
 def keep_local(req:Request,ident:str):
     with req.app.state.config_lock:
@@ -431,7 +435,8 @@ def retry_state(req:Request,b:RetryBatch):
         return {'ids':g.submit(jobs,replaces=[x['id'] for x in rows]) if jobs else []}
 
 class SelectedRetry(BaseModel):
-    ids: list[str] = Field(min_length=1,max_length=50)
+    ids: list[str] = Field(min_length=1,max_length=MAX_BATCH)
+    failed_only: StrictBool = False
     mode: str
     expected_prefix: str
     expected_base: str
@@ -446,13 +451,28 @@ def retry_selected(req:Request,b:SelectedRetry):
         if b.expected_base!=g.ol.base or b.expected_prefix!=g.prefix:raise HTTPException(409,'115账户已变化，请重新确认')
         if b.mode not in ('rapid','upload','verify','original'):raise ValueError('请选择重试方式')
         if b.auto_release and (b.mode not in ('rapid','upload') or not b.release_confirmed or not b.writers_paused):raise ValueError('自动释放需要明确传输模式及本次授权')
-        rows=g.store.selected_retry(b.ids,b.mode)
+        rows=g.store.selected_retry(b.ids,b.mode,failed_only=True) if b.failed_only else g.store.selected_retry(b.ids,b.mode)
+        superseded=len(b.ids)-len(rows)
+        unavailable=0
+        if b.failed_only:
+            ready=[]
+            for x in rows:
+                try:
+                    fingerprint(safe_local(g.root,x['local']))
+                    if not parts(x['cloud']):raise ValueError('云端文件路径不能为空')
+                    cloudpath(g.prefix,x['cloud'])
+                except (ValueError,OSError):
+                    unavailable+=1
+                    continue
+                ready.append(x)
+            rows=ready
         kwargs={'replaces':[x['id'] for x in rows if x['state']!='verified']}
         if b.auto_release:kwargs['auto_release']=True
-        return {'ids':g.submit([Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows],**kwargs)}
+        jobs=[Job(local=x['local'],cloud=x['cloud'],mode=x['mode'] if b.mode=='original' else b.mode) for x in rows]
+        return {'ids':g.submit(jobs,**kwargs) if jobs else [],'superseded':superseded,'unavailable':unavailable}
 
 class RemoveRecords(BaseModel):
-    ids: list[str] | None = Field(default=None,max_length=50)
+    ids: list[str] | None = Field(default=None,max_length=MAX_BATCH)
     group: str | None = None
 
 @app.post('/api/jobs/remove-records',dependencies=[Depends(auth),Depends(mutation)])

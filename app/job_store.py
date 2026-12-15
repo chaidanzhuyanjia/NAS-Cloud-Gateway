@@ -246,17 +246,29 @@ class JobStore:
             """,(base,)).fetchall()
         return {(row['local'],row['cloud']):dict(row) for row in rows}
 
-    def selected_retry(self,ids,mode):
-        if not ids or len(ids)>50 or len(set(ids))!=len(ids):raise ValueError('请选择不同任务')
+    def failed_selection(self):
+        # A snapshot of explicit record IDs, independent of pagination/search.
+        with closing(self.db()) as c:
+            rows=c.execute("select id from jobs where state in ('blocked','interrupted') order by updated,id limit ?",(MAX_BATCH+1,)).fetchall()
+        if len(rows)>MAX_BATCH:raise ValueError(f'失败记录超过每批{MAX_BATCH}项，请分批处理')
+        return [row['id'] for row in rows]
+
+    def selected_retry(self,ids,mode,*,failed_only=False):
+        if not ids or len(ids)>(MAX_BATCH if failed_only else 50) or len(set(ids))!=len(ids):raise ValueError('请选择不同任务')
         with closing(self.db()) as c:
             rows=[]
+            c.execute('begin')
             for ident in ids:
                 row=c.execute('select * from jobs where id=?',(ident,)).fetchone()
                 if row is None or row['state'] not in ('missed','blocked','interrupted','cancelled','verified'):raise ValueError('任务状态已变化，请刷新')
                 if row['state']=='verified' and mode!='verify':raise ValueError('已核验任务只允许重新核验')
-                for table in ('jobs','jobs_archive'):
-                    if c.execute('select 1 from '+table+' where cloud=? and (updated>? or (updated=? and id>?)) limit 1',(row['cloud'],row['updated'],row['updated'],row['id'])).fetchone():raise ValueError('存在更新的目标任务，请选择最新记录')
+                if failed_only and row['state'] not in ('blocked','interrupted'):raise ValueError('部分失败任务状态已变化，请刷新重新选择')
+                newer=any(c.execute('select 1 from '+table+' where cloud=? and (updated>? or (updated=? and id>?)) limit 1',(row['cloud'],row['updated'],row['updated'],row['id'])).fetchone() for table in ('jobs','jobs_archive'))
+                if newer:
+                    if failed_only:continue
+                    raise ValueError('存在更新的目标任务，请选择最新记录')
                 rows.append(dict(row))
+            c.commit()
             return rows
 
     def reconcile_cleanup(self,states):
@@ -288,21 +300,24 @@ class JobStore:
         groups={'failed':('blocked','interrupted'),'missed':('missed',),'history':('cancelled',)}
         if (ids is None)==(group is None):raise ValueError('请选择明确的删除范围')
         if ids is not None:
-            if not ids or len(ids)>50 or len(set(ids))!=len(ids):raise ValueError('请选择1至50条不同记录')
+            if not ids or len(ids)>MAX_BATCH or len(set(ids))!=len(ids):raise ValueError(f'请选择1至{MAX_BATCH}条不同记录')
             if any(not isinstance(x,str) or len(x)!=24 or any(c not in '0123456789abcdef' for c in x) for x in ids):raise ValueError('任务编号无效')
-            where='id in ('+','.join('?' for _ in ids)+')'
-            params=tuple(ids)
+            # Stay below SQLite's legacy parameter limit, but commit once.
+            scopes=[('id in ('+','.join('?' for _ in ids[i:i+200])+')',tuple(ids[i:i+200])) for i in range(0,len(ids),200)]
         else:
             if group not in groups:raise ValueError('该分类不允许批量删除')
-            params=groups[group];where='state in ('+','.join('?' for _ in params)+')'
+            params=groups[group];scopes=[('state in ('+','.join('?' for _ in params)+')',params)]
         with closing(self.db()) as c:
             c.execute('begin immediate')
             try:
-                rows=c.execute('select id,state from jobs where '+where,params).fetchall()
-                if ids is not None and len(rows)!=len(ids):raise ValueError('部分任务已变化，请刷新')
-                if any(x['state'] not in removable for x in rows):raise ValueError('正在迁移、已核验或隔离记录不可删除')
-                c.execute('insert into jobs_archive select * from jobs where '+where,params)
-                n=c.execute('delete from jobs where '+where,params).rowcount
+                n=0
+                for where,params in scopes:
+                    rows=c.execute('select id,state from jobs where '+where,params).fetchall()
+                    if ids is not None and len(rows)!=len(params):raise ValueError('部分任务已变化，请刷新')
+                    if any(x['state'] not in removable for x in rows):raise ValueError('正在迁移、已核验或隔离记录不可删除')
+                    if ids is not None and len(ids)>50 and any(x['state'] not in groups['failed'] for x in rows):raise ValueError('跨页大批量删除仅支持失败记录')
+                    c.execute('insert into jobs_archive select * from jobs where '+where,params)
+                    n+=c.execute('delete from jobs where '+where,params).rowcount
                 c.commit();return n
             except BaseException:
                 c.rollback();raise

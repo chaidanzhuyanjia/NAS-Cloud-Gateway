@@ -14,7 +14,7 @@ let tab='migration',cfg=null,limits=null,space=null;
 let settingsGeneration=0,settingsReady=false,settingsDirty=false,settingsSaving=false,spaceRequest=null,spaceCheckedAt=0,spaceCheckedKey='';
 let sources=new Set(),destination=null,plan=null,planPage=0,selectionPage=0,migrationBusy=false;
 let pickerKind='source',sourcePath='',targetPath='',pickPath='',pickPage=1,localPage=0,pickRows=[],pickTotal=0,pickReady=false,pickGen=0;
-const SIZE=24,JOB_SIZE=12;
+const SIZE=24,JOB_SIZE=12,FAILED_SELECTION_MAX=5000;
 let duplicateOnly=false;let group='working',jobOffset=0,spaceOffset=0,jobRows=[],selected=new Set(),taskBusy=false,taskRequest=null,taskReady=false,taskCounts=null,taskSignature='',previewId=null,spacePending=null,spaceSignature='';
 const stage={queued:'排队中',hashing:'检查文件',uploading:'迁移中',verifying:'云端核验',verified:'核验通过',missed:'等待上传',blocked:'需处理',interrupted:'已中断',cancelled:'已取消',isolated:'已隔离',released:'已释放',seed_protected:'已迁移·保留做种',cleanup_review:'需核对'};
 const categories=[['working','正在迁移'],['missed','等待上传'],['verified','待释放空间'],['isolation','隔离区'],['failed','迁移失败'],['history','已完成/保留']];
@@ -97,11 +97,25 @@ function drawCategories(counts){
  }
 }
 function hasActiveMigration(){return ['queued','hashing','uploading','verifying'].some(k=>(taskCounts?.[k]||0)>0)}
-function updateSelection(){$('bulkRelease').hidden=group!=='verified'||duplicateOnly;$('bulkRelease').disabled=!taskReady||taskBusy||!space?.available||space?.busy||hasActiveMigration()||!!space?.readiness?.length||!(taskCounts?.verified>0);$('bulkRelease').textContent='清理全部 '+(taskCounts?.verified||0)+' 项';const list=shownJobs(jobRows).filter(x=>eligible(x));$('selectPage').checked=!!list.length&&list.every(x=>selected.has(x.id));$('taskSelected').textContent='已选 '+selected.size+' 项';$('taskPrimary').disabled=!taskReady||!selected.size||taskBusy||group==='verified'&&(!space?.available||space?.busy||hasActiveMigration());$('selectPage').disabled=!taskReady||taskBusy||!list.length;$('retryRapid').disabled=!selected.size||taskBusy;$('retryRapid').hidden=group==='history'||group==='failed';$('retryVerify').disabled=!selected.size||taskBusy;$('archiveState').disabled=taskBusy;$('retryUpload').disabled=!selected.size||taskBusy;$('retryUpload').hidden=group==='history';$('retryRelease').hidden=!['missed','failed'].includes(group);$('retryRelease').disabled=!selected.size||taskBusy;$('deleteQuick').disabled=!selected.size||taskBusy}
+function updateSelection(){const failedTotal=(taskCounts?.blocked||0)+(taskCounts?.interrupted||0);$('selectAllFailed').hidden=group!=='failed';$('selectAllFailed').disabled=!taskReady||taskBusy||!failedTotal; $('selectAllFailed').textContent=selected.size&&selected.size===failedTotal?'清除全部选择':'全选全部 '+failedTotal+' 项';$('bulkRelease').hidden=group!=='verified'||duplicateOnly;$('bulkRelease').disabled=!taskReady||taskBusy||!space?.available||space?.busy||hasActiveMigration()||!!space?.readiness?.length||!(taskCounts?.verified>0);$('bulkRelease').textContent='清理全部 '+(taskCounts?.verified||0)+' 项';const list=shownJobs(jobRows).filter(x=>eligible(x));$('selectPage').checked=!!list.length&&list.every(x=>selected.has(x.id));$('taskSelected').textContent='已选 '+selected.size+' 项';$('taskPrimary').disabled=!taskReady||!selected.size||taskBusy||group==='verified'&&(!space?.available||space?.busy||hasActiveMigration());$('selectPage').disabled=!taskReady||taskBusy||!list.length;$('retryRapid').disabled=!selected.size||taskBusy;$('retryRapid').hidden=group==='history'||group==='failed';$('retryVerify').disabled=!selected.size||taskBusy;$('archiveState').disabled=taskBusy;$('retryUpload').disabled=!selected.size||taskBusy;$('retryUpload').hidden=group==='history';$('retryRelease').hidden=!['missed','failed'].includes(group);$('retryRelease').disabled=!selected.size||taskBusy;$('deleteQuick').disabled=!selected.size||taskBusy}
 function shownJobs(rows){const term=$('taskSearch').value.trim().toLocaleLowerCase();return rows.filter(x=>!term||(x.local+' '+x.cloud+' '+x.detail).toLocaleLowerCase().includes(term))}
 function eligible(x){return ['verified','missed','blocked','interrupted','cancelled'].includes(x.state)&&['verified','missed','failed','history'].includes(group)}
-function toggleTask(x){if(selected.has(x.id))selected.delete(x.id);else if(selected.size<50)selected.add(x.id);else{notice('每次最多处理50项',true);return}updateSelection()}
-$('selectPage').onchange=()=>{const rows=shownJobs(jobRows).filter(eligible);if($('selectPage').checked){for(const x of rows){if(selected.size>=50)break;selected.add(x.id)}}else for(const x of rows)selected.delete(x.id);taskSignature='';drawTasks(jobRows);updateSelection()};
+function selectionLimit(){return group==='failed'?FAILED_SELECTION_MAX:50}
+function toggleTask(x){if(taskBusy)return;if(selected.has(x.id))selected.delete(x.id);else if(selected.size<selectionLimit())selected.add(x.id);else{notice('每次最多处理'+selectionLimit()+'项',true);return}updateSelection()}
+$('selectPage').onchange=()=>{const rows=shownJobs(jobRows).filter(eligible);if($('selectPage').checked){for(const x of rows){if(selected.size>=selectionLimit())break;selected.add(x.id)}}else for(const x of rows)selected.delete(x.id);taskSignature='';drawTasks(jobRows);updateSelection()};
+$('selectAllFailed').onclick=async()=>{
+ if(group!=='failed'||!taskReady||taskBusy)return;
+ const total=(taskCounts?.blocked||0)+(taskCounts?.interrupted||0);
+ if(selected.size&&selected.size===total){selected.clear();taskSignature='';drawTasks(jobRows);updateSelection();return}
+ taskBusy=true;updateSelection();
+ try{
+  const d=await api('/api/jobs/failed-selection');
+  if(tab!=='tasks'||group!=='failed')return;
+  selected=new Set(d.ids);taskSignature='';drawTasks(jobRows);
+  notice('已选全部 '+selected.size+' 条失败记录（含其他页）');
+ }catch(e){fail(e)}
+ finally{taskBusy=false;updateSelection()}
+};
 function removable(x){return ['blocked','interrupted','missed','cancelled'].includes(x.state)}
 function taskDetail(x){
  $('detailTitle').textContent=title(x.local);const body=$('detailBody'),acts=$('detailActions');body.replaceChildren();acts.replaceChildren();
@@ -148,11 +162,11 @@ $('jobPrev').onclick=()=>{if(taskBusy||!taskReady)return;$('taskSearch').value='
 $('cancelAutoRelease').onclick=async()=>{if(await confirmAction('取消待执行释放','已提交清理的文件可能正在释放；仅取消尚未提交的自动释放任务。'))action(async()=>{const d=await api('/api/jobs/cancel-auto-release','POST');notice('已取消 '+d.cancelled+' 项待执行释放')})};
 $('queuePause').onclick=()=>action(async()=>{const paused=$('queuePause').dataset.paused!=='true';await api('/api/jobs/queue','POST',{paused});notice(paused?'当前文件结束后暂停':'队列已恢复')});
 $('cancelQueued').onclick=async()=>{if(await confirmAction('取消排队','当前运行的文件不会被强制中断。'))action(async()=>{const d=await api('/api/jobs/cancel-queued','POST');notice('已取消 '+d.cancelled+' 条')})};
-async function retry(ids,kind,auto=false){if(!ids.length||taskBusy)return;const labels={upload:'上传',rapid:'重新秒传',verify:'重新核验',original:'按原方式重试（原上传任务可能上传文件）'};
+async function retry(ids,kind,auto=false){if(!ids.length||taskBusy)return;const failedOnly=group==='failed';const labels={upload:'上传',rapid:'重新秒传',verify:'重新核验',original:'按原方式重试（原上传任务可能上传文件）'};
  if(auto){
   if(!await confirmAction('迁移并自动释放空间','本次选中的 '+ids.length+' 个文件将重新迁移；文件核验后，通过全部检查的影片自动永久释放本地空间，做种文件保留，非做种且全部确认的影音硬链接一并清理。',['确认本次自动永久删除通过安全检查的本地影片','已暂停相关下载、整理及写入，并保持暂停直至结束'],true))return;
  }else if(!await confirmAction(labels[kind],'将对选中的 '+ids.length+' 个文件执行'+labels[kind]+'，不会删除本地文件。'))return;
- action(async()=>{const c=kind==='upload'?await ensureUpload():await readConfig();if(!c)return;const d=await api('/api/jobs/retry-selected','POST',{ids,mode:kind,expected_base:c.cloud_identity,expected_prefix:c.values.CLOUD_PREFIX,auto_release:auto,release_confirmed:auto,writers_paused:auto});selected.clear();notice('已提交 '+d.ids.length+' 条任务'+(auto?'，含自动释放授权':''))})
+ action(async()=>{const c=kind==='upload'?await ensureUpload():await readConfig();if(!c)return;const d=await api('/api/jobs/retry-selected','POST',{ids,mode:kind,failed_only:failedOnly,expected_base:c.cloud_identity,expected_prefix:c.values.CLOUD_PREFIX,auto_release:auto,release_confirmed:auto,writers_paused:auto});selected.clear();notice('已提交 '+d.ids.length+' 条任务'+(auto&&d.ids.length?'，含自动释放授权':'')+(d.superseded?'；'+d.superseded+' 条已有更新记录，保留未重试':'')+(d.unavailable?'；'+d.unavailable+' 条本地文件或路径不可用，保留未重试':''))})
 }
 $('taskPrimary').onclick=()=>{const ids=[...selected];if(group==='verified')startPreview(ids);else retry(ids,group==='missed'?'upload':group==='failed'?'rapid':'verify')};
 $('retryRapid').onclick=()=>retry([...selected],'rapid');$('retryVerify').onclick=()=>retry([...selected],'verify');

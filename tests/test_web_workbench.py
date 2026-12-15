@@ -126,6 +126,34 @@ class WorkbenchTests(unittest.TestCase):
             with patch('app.qb_index.get',side_effect=CleanupBlocked('QB认证失败')):
                 with self.assertRaisesRegex(CleanupBlocked,'QB认证失败'):preview(g,[ident],root/'db')
 
+    def test_failed_selection_crosses_pages_and_retries_latest_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            s=JobStore(Path(t)/'db')
+            ids=s.add_many([(f'file{i}',f'cloud{i}','rapid') for i in range(66)])
+            for i,ident in enumerate(ids):
+                s.claim(ident);s.update(ident,'blocked' if i%2 else 'interrupted')
+            self.assertEqual(len(s.page(limit=12,state='failed')['rows']),12)
+            self.assertEqual(set(s.failed_selection()),set(ids))
+            self.assertEqual(len(s.selected_retry(ids,'rapid',failed_only=True)),66)
+            with self.assertRaises(ValueError):s.selected_retry(ids,'rapid')
+            latest=s.add('file0','cloud0','rapid');s.claim(latest);s.update(latest,'verified')
+            rows=s.selected_retry(ids,'rapid',failed_only=True)
+            self.assertEqual(len(rows),65)
+            self.assertNotIn(ids[0],[r['id'] for r in rows])
+            self.assertEqual(s.remove_records(ids=ids),66)
+            self.assertEqual(s.page(state='failed')['total'],0)
+            self.assertEqual(s.page(state='verified')['total'],1)
+
+    def test_large_delete_rolls_back_all_chunks_on_changed_state(self):
+        with tempfile.TemporaryDirectory() as t:
+            s=JobStore(Path(t)/'db')
+            ids=s.add_many([(str(i),str(i),'rapid') for i in range(201)])
+            for ident in ids:s.claim(ident);s.update(ident,'blocked')
+            s.update(ids[-1],'verified')
+            with self.assertRaises(ValueError):s.remove_records(ids=ids)
+            self.assertEqual(s.page(state='failed')['total'],200)
+            self.assertEqual(s.page(state='verified')['total'],1)
+
     def test_selected_retry_is_not_automatic_upload(self):
         with tempfile.TemporaryDirectory() as t:
             s=JobStore(Path(t)/'jobs.db')
