@@ -156,7 +156,7 @@ class ParallelSchedulerTests(unittest.TestCase):
                     events[i].set()
                     if not proceed[i].wait(8):raise ValueError('test timed out')
                     return {'is_dir':False,'size':3,'hash_info':{'sha1':hashlib.sha1(b'abc').hexdigest()}}
-            g=Gateway(root,'/115',Cloud(),s)
+            g=Gateway(root,'/115',Cloud(),s,workers=2)
             def job(i):return Job(local=i+'.mkv',cloud=i+'.mkv')
             try:
                 with maintenance_lock(s.path,create=True):

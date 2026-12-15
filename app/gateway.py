@@ -6,6 +6,7 @@ from . import settings as service_settings
 from .job_store import JobStore, MAX_BATCH
 from .maintenance import maintenance_lock, admission_lock
 from .batch_scheduler import BatchScheduler
+from .load_governor import LoadGovernor, DEFAULT_WORKERS, MAX_WORKERS
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
@@ -79,12 +80,13 @@ class Batch(BaseModel):
     jobs: list[Job] = Field(min_length=1,max_length=MAX_BATCH)
 
 class Gateway:
-    def __init__(self,root,cloudprefix,ol,store,allow_upload=False):
+    def __init__(self,root,cloudprefix,ol,store,allow_upload=False,*,workers=DEFAULT_WORKERS):
         self.root=Path(root);
         if not parts(cloudprefix): raise ValueError('云端范围不能为空')
-        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=2); self.lock=threading.Lock(); self.evidence=Evidence(store.path); self.pan_tokens=Tokens(Path(store.path).with_name('pan115-tokens.json'))
+        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=MAX_WORKERS); self.lock=threading.Lock(); self.evidence=Evidence(store.path); self.pan_tokens=Tokens(Path(store.path).with_name('pan115-tokens.json'))
         self.egress_check=None; self.queue_condition=threading.Condition(); self.stopping=False; self.auto_session=secrets.token_hex(12)
-        self.scheduler=BatchScheduler(self.pool,2,self.store.paused,self.store.is_queued)
+        self.scheduler=BatchScheduler(self.pool,workers,self.store.paused,self.store.is_queued)
+        self.load_governor=LoadGovernor(self.scheduler)
         self.auto_pool=ThreadPoolExecutor(max_workers=1)
         self.auto_lock=threading.Lock();self.auto_dispatch={'running':False,'requested':False}
         self.attach_hash_cache()
@@ -114,6 +116,7 @@ class Gateway:
         with self.queue_condition:
             self.stopping=True
             self.queue_condition.notify_all()
+        self.load_governor.close()
         self.scheduler.close()
         self.pool.shutdown(wait=False,cancel_futures=True)
         self.auto_pool.shutdown(wait=False,cancel_futures=True)
@@ -360,6 +363,7 @@ async def lifespan(app):
                 g=app.state.g
                 refresh_current(g.pan_tokens,g.settings,seed,rejected)
         broker=RefreshBroker(Path(db).with_name('pan115-tokens.json'),refresh)
+    app.state.g.load_governor.start()
     try:yield
     finally:
         if broker:broker.close()
@@ -450,7 +454,7 @@ def jobs(req:Request): return req.app.state.g.store.rows()
 @app.get('/api/jobs/page',dependencies=[Depends(auth)])
 def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
     g=req.app.state.g
-    return {**g.store.page(limit,offset,state),'paused':g.store.paused(),'migration_workers':g.scheduler.workers,'auto_release':g.store.auto_summary(g.auto_session)}
+    return {**g.store.page(limit,offset,state),'paused':g.store.paused(),'migration_workers':g.scheduler.workers,'migration_load':g.load_governor.state,'auto_release':g.store.auto_summary(g.auto_session)}
 
 @app.get('/api/jobs/failed-selection',dependencies=[Depends(auth)])
 def failed_selection(req:Request):

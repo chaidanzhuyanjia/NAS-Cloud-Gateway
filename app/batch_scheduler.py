@@ -16,6 +16,18 @@ class BatchScheduler:
             if batch:self.batches.append(batch)
             self._pump()
 
+    def resize(self,workers):
+        if not 1<=workers<=8:raise ValueError('invalid worker limit')
+        with self.lock:
+            if self.closed:return
+            self.workers=workers
+            # Lowering the limit only stops new admissions, never kills a task.
+            self._pump()
+
+    def demand(self):
+        with self.lock:
+            return self.running>=self.workers and bool(self.batches) and not self.paused()
+
     def resume(self):
         with self.lock:self._pump()
 
