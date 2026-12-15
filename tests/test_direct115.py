@@ -114,7 +114,7 @@ class Direct115Tests(unittest.TestCase):
             for changes,reason in [
                 ({'pick_code':''},'未提供上传任务编号'),
                 ({'pick_code':123},'编号格式异常'),
-                ({'pick_code':'bad\\ncode'},'编号格式异常'),
+                ({'pick_code':'bad\ncode'},'编号格式异常'),
                 ({'pick_code':'x'*257},'编号格式异常'),
                 ({'bucket':''},'有效OSS上传对象'),
                 ({'object':''},'有效OSS上传对象'),
