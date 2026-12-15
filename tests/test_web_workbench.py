@@ -111,6 +111,24 @@ class WorkbenchTests(unittest.TestCase):
                 self.assertEqual(release_file.call_args.args[1],ordered[1])
             finally:svc.pool.shutdown()
 
+    def test_bulk_scope_does_not_expand_when_new_migration_finishes(self):
+        from app.batch_cleanup import verified_scope
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db');a=s.add('movies/a','a','rapid')
+            s.claim(a);s.update(a,'verified')
+            ids,digest=verified_scope(root/'db')
+            svc=Service(root,root/'db',control);op='b'*24;svc.active=op
+            row={'id':op,'action':'bulk_release','state':'running','scope_ids':ids}
+            b=s.add('movies/b','b','rapid');s.claim(b);s.update(b,'verified')
+            try:
+                with patch('app.qb_index.get'),patch('app.web_cleanup_agent.move_batch') as move,patch('app.web_cleanup_agent.release',return_value={'state':'released'}):
+                    result=svc.bulk_release(SimpleNamespace(settings={}),row,{'scope_count':1,'scope_digest':digest})
+                self.assertEqual(row['processed'],1)
+                self.assertEqual([x['id'] for x in result['rows']],[a])
+                self.assertEqual(move.call_args.args[1],[a])
+            finally:svc.pool.shutdown()
+
     def test_precheck_reports_missing_evidence_and_qb_error(self):
         from app.batch_cleanup import preview
         with tempfile.TemporaryDirectory() as t:
@@ -206,6 +224,7 @@ class IsolatedReleaseTests(unittest.TestCase):
                  'strm':['STRM/a.strm'],'bytes':3,'state':'candidate','sha1':sha,'cloud_base':'115-native://123/0','cloud_path':'/115/a.mkv'}
             cloud=SimpleNamespace(base='115-native://123/0',get=lambda _: {'is_dir':False,'size':3,'hash_info':{'sha1':sha}})
             g=SimpleNamespace(root=root,prefix='/115',ol=cloud,settings={'STRM_SCAN_DIR':'STRM'})
+            JobStore(root/'jobs.db')
             with patch('app.batch_cleanup.preview',return_value=[row]),patch('app.qb_index.get',return_value={'inodes':set()}),patch('app.batch_cleanup.host_open_handles',return_value=[]):
                 ident=move_batch(g,[row['id']],root/'jobs.db',writers_paused=True,playback_confirmed=True)['id']
             folder,_,_=load_manifest(root,ident)

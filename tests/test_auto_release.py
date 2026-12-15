@@ -128,6 +128,7 @@ class AutoReleaseIntentTests(unittest.TestCase):
 class AutoReleaseFileTests(unittest.TestCase):
     def fixture(self,root,linked=False):
         (root/'movies').mkdir();(root/'TV').mkdir()
+        JobStore(root/'db')
         p=root/'movies'/'a.mkv';p.write_bytes(b'abc')
         paths=['movies/a.mkv']
         if linked:
@@ -269,3 +270,23 @@ class ConcurrentCleanupTests(unittest.TestCase):
                 with admission_lock(db):pass
                 with self.assertRaises(ValueError):
                     with maintenance_lock(db,exclusive=True):pass
+
+    def test_new_admission_after_preview_prevents_move(self):
+        from contextlib import contextmanager
+        from app.batch_cleanup import move_batch
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();(root/'movies').mkdir()
+            p=root/'movies'/'a.mkv';p.write_bytes(b'abc')
+            s=JobStore(root/'db');a=s.add('movies/a.mkv','a.mkv','rapid')
+            s.claim(a);s.update(a,'verified')
+            row={'id':a,'local':'movies/a.mkv','cloud':'a.mkv','fp':list(fingerprint(p)),'paths':['movies/a.mkv'],'state':'candidate'}
+            @contextmanager
+            def gate():
+                s.add('movies/a.mkv','other.mkv','verify')
+                yield
+            g=SimpleNamespace(root=root,settings={},admission_guard=gate)
+            with patch('app.batch_cleanup.preview',return_value=[row]),patch('app.qb_index.get',return_value={'inodes':set()}):
+                with self.assertRaisesRegex(CleanupBlocked,'另有任务'):
+                    move_batch(g,[a],root/'db',writers_paused=True,playback_confirmed=True)
+            self.assertEqual(p.read_bytes(),b'abc')
+            self.assertFalse((root/'.nas115-isolation').exists())

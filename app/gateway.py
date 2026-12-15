@@ -273,7 +273,9 @@ class Gateway:
                 self.store.update(i,'uploading',0,size)
                 try:
                     from .direct115 import configured_rate
-                    rate=configured_rate(getattr(self,'settings',{}))
+                    def rate():
+                        self.require_upload()
+                        return configured_rate(getattr(self,'settings',{}))
                     outcome=self.ol.transfer(cp,p,fp,h,lambda n:progress('uploading',n),rate=rate)
                 except (httpx.HTTPError,ValueError,OSError) as exc:
                     log_safe_failure('transfer',exc)

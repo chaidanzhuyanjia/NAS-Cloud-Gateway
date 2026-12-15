@@ -132,6 +132,7 @@ class IsolationTests(unittest.TestCase):
             row={'id':'a'*24,'local':'movies/a.mkv','cloud':'a.mkv','fp':list(fingerprint(a)),
                 'paths':['movies/a.mkv','TV/b.mkv'],'strm':['STRM/a.strm'],'bytes':3,'state':'candidate'}
             g=SimpleNamespace(root=root,settings={})
+            JobStore(root/'db')
             with patch.object(batch_cleanup,'preview',return_value=[row]),patch.object(qb_index,'get',return_value={'inodes':set()}),patch.object(batch_cleanup,'host_open_handles',return_value=[]):
                 result=batch_cleanup.move_batch(g,[row['id']],root/'db',writers_paused=True,playback_confirmed=True)
             self.assertFalse(a.exists());self.assertFalse(b.exists())

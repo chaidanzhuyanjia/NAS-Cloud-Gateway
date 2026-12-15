@@ -140,3 +140,37 @@ class ParallelSchedulerTests(unittest.TestCase):
             s.claim(a);s.update(a,'verified');s.claim(b)
             self.assertEqual(s.next_auto_release(session,op,incremental=True,concurrent=True),[a])
             self.assertEqual(s.auto_summary(session),{'pending':1,'sent':1})
+
+    def test_gateway_submits_and_runs_during_independent_cleanup(self):
+        import hashlib,threading,time
+        from app.maintenance import maintenance_lock
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();s=JobStore(root/'jobs.db')
+            events={i:threading.Event() for i in 'abc'}
+            proceed={i:threading.Event() for i in 'abc'}
+            for i in 'abc':(root/(i+'.mkv')).write_bytes(b'abc')
+            class Cloud:
+                base='115-native://123/0'
+                def get(self,path):
+                    i=Path(path).stem
+                    events[i].set()
+                    if not proceed[i].wait(8):raise ValueError('test timed out')
+                    return {'is_dir':False,'size':3,'hash_info':{'sha1':hashlib.sha1(b'abc').hexdigest()}}
+            g=Gateway(root,'/115',Cloud(),s)
+            def job(i):return Job(local=i+'.mkv',cloud=i+'.mkv')
+            try:
+                with maintenance_lock(s.path,create=True):
+                    g.submit([job('a'),job('b')])
+                    self.assertTrue(events['a'].wait(5))
+                    self.assertTrue(events['b'].wait(5))
+                    g.submit([job('c')])
+                    self.assertFalse(events['c'].is_set())
+                    proceed['a'].set()
+                    self.assertTrue(events['c'].wait(5))
+                    proceed['b'].set();proceed['c'].set()
+                    end=time.monotonic()+5
+                    while s.active_count() and time.monotonic()<end:time.sleep(.02)
+                    self.assertEqual(s.page(state='verified')['total'],3)
+            finally:
+                for event in proceed.values():event.set()
+                g.close();g.pool.shutdown(wait=True)

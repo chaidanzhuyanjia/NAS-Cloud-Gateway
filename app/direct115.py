@@ -372,14 +372,20 @@ class NativeCloud:
                     if journal and isinstance(pc,str) and PICK.fullmatch(pc) and isinstance(bucket,str) and bucket and isinstance(obj,str) and obj:
                         journal.write(phase='new',rapid_miss=True,pick_code=pc,bucket=bucket,object=obj)
                     raise RapidMiss('115秒传未命中，未传文件内容')
+            # Persist the cloud identity before waiting for the payload lane.
+            # A restart while waiting must not lose a successful initialization.
+            if journal and not record:
+                pc,bucket,obj=info.get('pick_code'),info.get('bucket'),info.get('object')
+                if not isinstance(pc,str) or not PICK.fullmatch(pc) or not isinstance(bucket,str) or not bucket or not isinstance(obj,str) or not obj:
+                    raise ValueError('115未返回有效续传对象')
+                journal.write(phase='new',pick_code=pc,bucket=bucket,object=obj)
         # One actual payload stream preserves the configured total rate.
         with self._upload_lock:
             try:
-                upload=OSSUpload(self.native,info,rate)
-                if journal and not record:
-                    pc=info.get('pick_code')
-                    if not isinstance(pc,str) or not PICK.fullmatch(pc):raise ValueError('115未返回有效续传编号')
-                    journal.write(phase='new',pick_code=pc,bucket=info['bucket'],object=info['object'])
+                # A queued payload must read the current rate/permission when
+                # the lane opens, not the settings from an earlier hash step.
+                actual_rate=rate() if callable(rate) else rate
+                upload=OSSUpload(self.native,info,actual_rate)
                 upload.upload(p,fp,progress,journal=journal)
             except ValueError:raise
             except Exception as exc:

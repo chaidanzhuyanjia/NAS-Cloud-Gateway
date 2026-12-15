@@ -77,7 +77,8 @@ class JobStore:
         return ids
 
     def next_auto_release(self,session,operation,*,incremental=False,concurrent=False):
-        # Only between actual file transfers, never while a file is in flight.
+        # Legacy callers require idle transfers. The parallel dispatcher may
+        # reserve independent verified sources while other files are active.
         with closing(self.db()) as c:
             c.execute('begin immediate')
             try:
