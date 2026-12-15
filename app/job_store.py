@@ -20,6 +20,7 @@ class JobStore:
             c.execute('create table if not exists jobs(id text primary key, local text, cloud text, mode text, state text, done integer, total integer, detail text, updated real)')
             c.execute('create index if not exists jobs_state_cloud on jobs(state,cloud)')
             c.execute('create index if not exists jobs_updated on jobs(updated,id)')
+            c.execute('create index if not exists jobs_cloud_updated on jobs(cloud,updated,id)')
             c.execute('create table if not exists jobs_archive as select * from jobs where 0')
             c.execute('create unique index if not exists archive_id on jobs_archive(id)')
             c.execute('create index if not exists archive_cloud on jobs_archive(cloud,updated,id)')

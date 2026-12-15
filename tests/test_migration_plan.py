@@ -55,7 +55,9 @@ class PlanTests(unittest.TestCase):
 
     def test_skip_exact_active_target_but_reject_other_source(self):
         from app.job_store import JobStore
+        from app.evidence import Evidence
         self.g.store=store=JobStore(self.root/'jobs.sqlite');self.g.allow_upload=True
+        Evidence(self.root/'jobs.sqlite')
         store.add('TV/Show/ep.mkv','Films/Show/ep.mkv','upload')
         result=self.plan(['TV/Show'],mode='upload')
         self.assertEqual(result['count'],0);self.assertEqual(result['active_skipped'],1)
