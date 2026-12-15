@@ -1,5 +1,7 @@
 # PROJECT_STATUS
 
+- 2026-12-15 并发保护验收：2b61e42已提交。DSM原镜像隔离环境执行Node语法及跨页选择测试通过，已读取8模块共74项成功结果（governor3/plan11/store7/efficiency8/direct115 13/native115 10/upload_switch3/web_workbench19）；最后auto_release16项测试结果尚未读到。新测试覆盖持续低负载升档、高CPU/IO/低内存降档、采样失败保守运行、空闲不自动升档及降档不杀在途任务。SSH原窗口已被其他项目占用，未确认空闲提示符，停止向窗口发命令，候选镜像未构建。生产仍3677caf/2路，实测4逻辑CPU/16GiB、load1=3.36、IO=1.36、2 hashing/32487 queued、32550 pending自动释放及1 sent、cleanup busy；升级会令现有队列中断并撤销自动释放授权，因此未重启、未修改任务/授权/限速或删除源文件。下一步在独立空闲既有SSH会话确认最后测试、构建候选，安全部署前需解决在途大队列与清理授权的交接；不能将测试通过当成真实4–8路负载验收。
+
 - 2026-12-15 自适应并发：用户希望默认4–8路、不增加过高负载。实测NAS 4逻辑CPU/约16GiB，load1=3.36，DSM分解IO=1.36 CPU=2.00，MemAvailable 9697MiB；已有2 hashing、32487 queued（rapid），32550 pending自动释放、1 sent、cleanup busy。新增默认4路、上限8、压力保护2路，每15秒采样宿主/proc CPU与iowait、load/CPU和可用内存；连续8次低负载且有等待任务才逐级4→6→8，压力降档只停止新调度，不打断在途；仍保持原单路OSS及原公网限速、独立清理、原任务安全规则。任务页显示有效并发及保护状态；无可用采样保守2路。尚未执行本轮回归/构建/部署；旧版不支持在线调整，当前不能重启生产（会令3万余在途/排队任务中断、自动释放授权撤销）。先本地测试候选，不擅自重放授权。
 
 - 2026-12-15 全库迁移生产验收：功能aa02b72、修正测试证据表及历史目标索引3677caf；DSM本地Node跨页5001项测试通过，Python现行8模块87项全通过（plan11/store7/efficiency8/direct115 13/native115 10/upload_switch3/web_workbench19/auto_release16）；含5201文件完整扫描、10501条事务入队/取消/重启/失败全选及重试测试。候选镜像2523cb168149已构建并使用原四份Compose配置部署，仅重建gateway，旧镜像保留nas-cloud-gateway-rollback:before-3677caf；实际验证/health=ok、后台plan/start/submit/start/work接口和前端资源存在、cleanup available=true busy=false、socket正常。重启前无活动迁移及清理，现仍3 interrupted、74 released、178 seed_protected，10已确认分片及两个new检查点不变。未实际提交全库迁移，未删除任何文件；真实浏览器全库预览/提交及长任务最终验收待用户操作后核对。后台扫描票据为进程内状态、提交后的文件队列持久化；重启仍要求显式重试，不自动重放清理授权。
