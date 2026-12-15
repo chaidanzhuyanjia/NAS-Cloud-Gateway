@@ -192,6 +192,47 @@ class Direct115Tests(unittest.TestCase):
             with self.assertRaises(ValueError):UploadJournal(root/'journal','115-native://123/0','/115/a',fp,'b'*40)
             self.assertTrue(p.exists())
 
+    def test_live_sts_expiration_case_and_conflict(self):
+        import oss2
+        from datetime import datetime,timedelta,timezone
+        from app.direct115 import OSSUpload
+        future=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()
+        info={'bucket':'test-bucket','object':'object','callback':{'callback':'{}','callback_var':'{}'}}
+        credentials={'endpoint':'https://oss-cn-shenzhen.aliyuncs.com','AccessKeyId':'test-id','AccessKeySecret':'test-secret','SecurityToken':'test-sts'}
+        for fields in ({'Expiration':future},{'expiration':future},{'Expiration':future,'expiration':future}):
+            n=Mock();n.request.return_value={'data':dict(credentials,**fields)}
+            u=OSSUpload(n,info,112*1024)
+            try:
+                u.refresh()
+                self.assertGreater(u.expiry,datetime.now(timezone.utc).timestamp())
+                self.assertIsNotNone(u.bucket)
+            finally:
+                if u.session is not None:u.session.session.close()
+        for fields in ({},{'Expiration':''},{'Expiration':'invalid'},{'Expiration':future,'expiration':'2000-01-01T00:00:00Z'}):
+            n=Mock();n.request.return_value={'data':dict(credentials,**fields)}
+            u=OSSUpload(n,info,112*1024)
+            with self.assertRaisesRegex(ValueError,'有效期'):u.refresh()
+            self.assertIsNone(u.bucket)
+
+    def test_sts_failure_keeps_new_but_uncertain_oss_init_blocks(self):
+        from app.direct115 import OSSUpload,UploadJournal
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);p=root/'a';p.write_bytes(b'abc');fp=fingerprint(p);digest=hashlib.sha1(b'abc').hexdigest()
+            info={'bucket':'test-bucket','object':'object','callback':{'callback':'{}','callback_var':'{}'}}
+            j=UploadJournal(root/'journal','115-native://123/0','/115/a',fp,digest)
+            j.write(phase='new',pick_code='a'*17,bucket='test-bucket',object='object')
+            n=Mock();n.request.return_value={'data':{}}
+            u=OSSUpload(n,info,112*1024)
+            with self.assertRaisesRegex(ValueError,'凭证不完整'):u.upload(p,fp,lambda _:None,journal=j)
+            self.assertEqual(j.data['phase'],'new')
+            self.assertNotIn('upload_id',j.data)
+            b=Mock();b.init_multipart_upload.side_effect=OSError('uncertain init')
+            u=OSSUpload(n,info,112*1024);u.operation=lambda fn,seconds=30:fn(b)
+            with self.assertRaises(OSError):u.upload(p,fp,lambda _:None,journal=j)
+            self.assertEqual(j.data['phase'],'initializing')
+            with self.assertRaisesRegex(ValueError,'禁止重复创建'):u.upload(p,fp,lambda _:None,journal=j)
+            b.init_multipart_upload.assert_called_once()
+
     def test_actual_oss_sdk_signs_stream_and_callback(self):
         import io
         import requests

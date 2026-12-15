@@ -127,13 +127,21 @@ class OSSUpload:
         from oss2.http import Session
         logging.getLogger('oss2').setLevel(logging.WARNING)
         d=self.native.request('GET','/open/upload/get_token').get('data')
-        if not isinstance(d,dict) or any(not isinstance(d.get(k),str) or not d[k] for k in ('endpoint','AccessKeyId','AccessKeySecret','SecurityToken','expiration')):
+        if not isinstance(d,dict) or any(not isinstance(d.get(k),str) or not d[k] for k in ('endpoint','AccessKeyId','AccessKeySecret','SecurityToken')):
             raise ValueError('115上传凭证不完整')
+        # The live 115 endpoint returns Expiration; older SDK fixtures use expiration.
+        expiry_fields=[d[k] for k in ('Expiration','expiration') if k in d]
+        if not expiry_fields or any(not isinstance(x,str) or not x for x in expiry_fields):
+            raise ValueError('115上传凭证缺少有效期')
         try:
-            dt=datetime.fromisoformat(d['expiration'].replace('Z','+00:00'))
-            if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
-            expiry=dt.timestamp()
-        except ValueError:raise ValueError('OSS凭证有效期格式异常') from None
+            expiries=[]
+            for raw in expiry_fields:
+                dt=datetime.fromisoformat(raw.replace('Z','+00:00'))
+                if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
+                expiries.append(dt.timestamp())
+            if len(set(expiries))!=1:raise ValueError('conflicting expiration')
+            expiry=expiries[0]
+        except (ValueError,OverflowError,OSError):raise ValueError('OSS凭证有效期格式异常或不一致') from None
         if expiry<=time.time()+30:raise ValueError('OSS上传凭证即将过期')
         # Never forward temporary credentials to redirect destinations or environment proxies.
         sess=Session();sess.session.trust_env=False
@@ -202,8 +210,12 @@ class OSSUpload:
                 progress(offset)
             else:
                 if record and record.get('phase')!='new':raise ValueError('此前分片初始化结果不明确，禁止重复创建')
-                if journal:journal.write(phase='initializing',part_size=part,parts=[])
-                upload_id=self.operation(lambda b:b.init_multipart_upload(self.key)).upload_id
+                def initialize_parts(bucket):
+                    # operation obtains valid STS before this callback. A credential
+                    # failure must leave phase=new; only an actual init attempt is uncertain.
+                    if journal:journal.write(phase='initializing',part_size=part,parts=[])
+                    return bucket.init_multipart_upload(self.key)
+                upload_id=self.operation(initialize_parts).upload_id
                 if not isinstance(upload_id,str) or not upload_id:raise ValueError('OSS分片初始化未确认')
                 if journal:journal.write(phase='parts',upload_id=upload_id,parts=[])
                 confirmed=[];parts=[];offset=0
