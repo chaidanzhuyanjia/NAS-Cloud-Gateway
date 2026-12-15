@@ -219,6 +219,7 @@ class CleanupTokenTests(unittest.TestCase):
                 client=Native115('a1','0',transport,ReadOnlyTokens(p),'r1')
                 client.request('GET','/open/ufile/files')
                 client.request('GET','/open/ufile/files')
+                client.request('POST','/open/ufile/downurl',data={'pick_code':'test'})
                 self.assertEqual(calls.count(REFRESH_URL),1)
                 self.assertEqual(manager.state('a1','r1')['refresh'],'r2')
                 self.assertEqual(broker.path.stat().st_mode & 0o777,0o600)

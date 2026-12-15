@@ -6,6 +6,7 @@ import time
 import re
 from urllib.parse import urlsplit, parse_qsl
 import httpx
+from .pan_tokens import TokenUnavailable
 
 API = 'https://proapi.115.com'
 SHA = re.compile(r'[0-9a-fA-F]{40}')
@@ -50,7 +51,7 @@ class Native115:
                     code=str(identity.get('code','')) if isinstance(identity,dict) else ''
                     if isinstance(identity,dict) and identity.get('state') is False and (code=='99' or code.startswith('401')):return identity,True
                     if not isinstance(identity,dict) or identity.get('state') is not True or str((identity.get('data') or {}).get('user_id',''))!=self.bound_uid:
-                        raise ValueError('115令牌账户身份变化，已停止操作')
+                        raise TokenUnavailable('115令牌账户身份变化，已停止操作')
                     self.checked_token=t
                 r = c.request(method, API+path, headers=headers, **kwargs)
                 if r.status_code == 401: return {'code':'401'}, True
@@ -61,7 +62,7 @@ class Native115:
         if rejected and self.tokens and self.refresh:
             new = self.tokens.access(self.token,self.refresh,rejected=token,transport=self.transport)
             # A write may have committed despite an invalid response; reconcile instead.
-            if method != 'GET': raise ValueError('115写入响应未确认，已刷新授权，请重新查询目标')
+            if method != 'GET' and (method,path)!=('POST','/open/ufile/downurl'): raise ValueError('115写入响应未确认，已刷新授权，请重新查询目标')
             d, rejected = send(new)
         if rejected or not isinstance(d, dict) or d.get('state') is not True:
             code=str(d.get('code','')) if isinstance(d,dict) else ''
