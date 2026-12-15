@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import stat
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -51,6 +52,10 @@ def build_plan(g, data):
     if any(excluded(x) for x in dest):
         raise ValueError('目标目录不允许访问')
     rows, seen, targets, fingerprints = [], {}, {}, []
+    cloud_base=g.ol.base
+    store=getattr(g,'store',None)
+    protected=store.protected_migrations(cloud_base) if store is not None and data.mode!='verify' else {}
+    protected_skips=[]
     skipped = examined = 0
     for source in data.sources:
         segments = parts(source)
@@ -93,21 +98,28 @@ def build_plan(g, data):
                 continue
             if cloud in targets:
                 raise ValueError('多个源文件对应同一目标，请调整选择或目标目录')
-            if len(rows) >= MAX_JOBS:
-                raise ValueError(f'每批最多{MAX_JOBS}个文件，请分批选择；没有提交任何任务')
             fp = fingerprint(path)
             seen[local] = cloud
             targets[cloud] = local
+            record=protected.get((local,cloud))
+            if record and record['cloud_path']==cloudpath(g.prefix,cloud) and re.fullmatch('[0-9a-f]{40}',record['sha1'] or ''):
+                try: unchanged=json.loads(record['local_fp'])==list(fp)
+                except (TypeError,ValueError): unchanged=False
+                if unchanged:
+                    protected_skips.append((local,cloud,record['id'],fp))
+                    continue
+            if len(rows) >= MAX_JOBS:
+                raise ValueError(f'每批最多{MAX_JOBS}个文件，请分批选择；没有提交任何任务')
             rows.append({'local': local, 'cloud': cloud, 'size': fp[2]})
             fingerprints.append((local, fp))
-    if not rows:
+    if not rows and not protected_skips:
         raise ValueError('所选目录没有可处理的普通文件')
     rows.sort(key=lambda r: r['local'])
     # The revision detects changes between preview and submission, not an authorization token.
-    revision = hashlib.sha256(json.dumps([id(g), g.prefix, g.ol.base, data.mode, data.include_extras, data.auto_release, data.prompt_duplicate, data.auto_duplicate, rows,
-                                          sorted(fingerprints)], ensure_ascii=False).encode()).hexdigest()
+    revision = hashlib.sha256(json.dumps([id(g), g.prefix, cloud_base, data.mode, data.include_extras, data.auto_release, data.prompt_duplicate, data.auto_duplicate, rows,
+                                          sorted(fingerprints),sorted(protected_skips)], ensure_ascii=False).encode()).hexdigest()
     return {'rows': rows, 'count': len(rows), 'logical_bytes': sum(r['size'] for r in rows),
-            'skipped': skipped, 'revision': revision, 'cloud_prefix': g.prefix,
+            'skipped': skipped, 'seed_skipped':len(protected_skips), 'revision': revision, 'cloud_prefix': g.prefix,
             'mode': data.mode, 'upload_enabled': upload_enabled, 'auto_release':data.auto_release, 'prompt_duplicate':data.prompt_duplicate, 'auto_duplicate':data.auto_duplicate,
             'note': '仅预览路径和逻辑文件大小；自动迁移和仅秒传可创建目标子目录；仅核验要求文件已存在。默认仅媒体文件；蓝光原盘完整结构须勾选全部文件。未校验文件内容，未上传或删除。'}
 
@@ -164,7 +176,7 @@ def install(app, auth, mutation):
     def plan(req: Request, data: PlanRequest):
         g = req.app.state.g
         result = build_plan(g, data)
-        check_destination(g, data.destination)
+        if result['count']:check_destination(g, data.destination)
         return result
 
     @router.post('/submit', dependencies=[Depends(mutation)], status_code=202)
@@ -174,6 +186,7 @@ def install(app, auth, mutation):
             result = build_plan(g, data)
             if result['revision'] != data.revision:
                 raise HTTPException(409, '文件或网关配置已变化，请重新预览')
+            if not result['count']:return {'ids':[], 'seed_skipped':result['seed_skipped']}
             check_destination(g, data.destination)
             jobs = [Job(local=r['local'], cloud=r['cloud'], mode=data.mode,prompt_duplicate=data.prompt_duplicate) for r in result['rows']]
             if (data.auto_release or data.auto_duplicate) and not (data.release_confirmed and data.writers_paused):raise ValueError('须明确确认永久释放及暂停相关写入')

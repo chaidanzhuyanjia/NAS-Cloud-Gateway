@@ -230,6 +230,22 @@ class JobStore:
         if len(rows)>MAX_BATCH:raise ValueError('超过批量重试上限，请分批处理')
         return [dict(x) for x in rows]
 
+    def protected_migrations(self,base):
+        """Only the latest target record with matching persisted verification."""
+        with closing(self.db()) as c:
+            rows=c.execute("""with history as (
+                select id,local,cloud,state,updated from jobs
+                union all select id,local,cloud,state,updated from jobs_archive
+            ), ranked as (
+                select *,row_number() over(partition by cloud order by updated desc,id desc) as rank
+                from history
+            )
+            select j.id,j.local,j.cloud,e.local_path,e.cloud_path,e.local_fp,e.sha1
+            from ranked j join evidence e on e.job_id=j.id
+            where j.rank=1 and j.state='seed_protected' and e.cloud_base=? and e.local_path=j.local
+            """,(base,)).fetchall()
+        return {(row['local'],row['cloud']):dict(row) for row in rows}
+
     def selected_retry(self,ids,mode):
         if not ids or len(ids)>50 or len(set(ids))!=len(ids):raise ValueError('请选择不同任务')
         with closing(self.db()) as c:

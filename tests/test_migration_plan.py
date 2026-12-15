@@ -62,6 +62,48 @@ class PlanTests(unittest.TestCase):
         self.assertNotEqual(prompt['revision'],self.plan(['TV/Show'])['revision'])
         with self.assertRaises(ValueError):build_plan(self.g,PlanRequest(sources=['TV/Show'],destination='Films',mode='verify',auto_duplicate=True))
 
+    def test_seed_protected_skip_requires_exact_identity_path_and_fingerprint(self):
+        from app.job_store import JobStore
+        from app.evidence import Evidence
+        from app.gateway import fingerprint
+        p=self.root/'TV/Show/ep.mkv'
+        db=self.root/'jobs.sqlite'
+        store=JobStore(db);evidence=Evidence(db)
+        self.g.store=store;self.g.allow_upload=True
+        ident=store.add('TV/Show/ep.mkv','Films/Show/ep.mkv','upload')
+        store.claim(ident);store.update(ident,'verified')
+        evidence.record(ident,'TV/Show/ep.mkv','/115/Films/Show/ep.mkv',self.g.ol.base,fingerprint(p),'a'*40)
+        store.reconcile_cleanup({ident:'seed_protected'})
+        skipped=self.plan(['TV/Show'],mode='upload')
+        self.assertEqual(skipped['count'],0)
+        self.assertEqual(skipped['seed_skipped'],1)
+        self.assertEqual(skipped['revision'],self.plan(['TV/Show'],mode='upload')['revision'])
+        self.assertEqual(self.plan(['TV/Show'],mode='verify')['count'],1)
+        self.assertEqual(self.plan(['TV/Show'],dest='Other',mode='upload')['count'],1)
+        self.assertEqual(self.plan(['TV/Show/ep.mkv'],mode='upload')['count'],1)
+        (self.root/'TV/Show/new.mkv').write_bytes(b'new')
+        mixed=self.plan(['TV/Show'],mode='upload')
+        self.assertEqual(mixed['seed_skipped'],1)
+        self.assertEqual([x['local'] for x in mixed['rows']],['TV/Show/new.mkv'])
+        self.g.ol.base='115-native://another/0'
+        self.assertEqual(self.plan(['TV/Show'],mode='upload')['count'],2)
+        self.g.ol.base='http://openlist:5244'
+        p.write_bytes(b'changed')
+        self.assertEqual(self.plan(['TV/Show'],mode='upload')['count'],2)
+
+    def test_newer_failed_target_does_not_reuse_old_seed_record(self):
+        from app.job_store import JobStore
+        from app.evidence import Evidence
+        from app.gateway import fingerprint
+        db=self.root/'jobs.sqlite';self.g.store=store=JobStore(db);self.g.allow_upload=True
+        p=self.root/'TV/Show/ep.mkv';local='TV/Show/ep.mkv';cloud='Films/Show/ep.mkv'
+        old=store.add(local,cloud,'upload');store.claim(old);store.update(old,'verified')
+        Evidence(db).record(old,local,'/115/'+cloud,self.g.ol.base,fingerprint(p),'a'*40)
+        store.reconcile_cleanup({old:'seed_protected'})
+        self.assertEqual(self.plan(['TV/Show'],mode='upload')['seed_skipped'],1)
+        newer=store.add(local,cloud,'verify');store.claim(newer);store.update(newer,'blocked')
+        self.assertEqual(self.plan(['TV/Show'],mode='upload')['seed_skipped'],0)
+
     def test_mount_readability(self):
         self.assertEqual(mount_status(self.root)[0]['name'], 'TV')
         self.assertTrue(mount_status(self.root)[0]['readable'])
