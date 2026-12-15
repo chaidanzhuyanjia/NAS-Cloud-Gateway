@@ -20,6 +20,10 @@ from types import SimpleNamespace
 from .host_cleanup import CleanupBlocked, locate_all, open_parent, host_open_handles, file_fp
 from .cleanup_tasks import durable_save
 from .migration_plan import MEDIA_SUFFIXES
+from .native115 import APIError
+from .pan_tokens import TokenUnavailable
+
+CLOUD_STOP=(APIError,TokenUnavailable)
 
 ID=re.compile(r'^[a-f0-9]{24}$')
 ROOTS=('movies','TV')
@@ -56,7 +60,7 @@ def cleanup_failure(exc):
     # Only controlled messages and error categories; no upstream URLs/secrets.
     from .native115 import DirectoryChanged
     import httpx
-    if isinstance(exc,(CleanupBlocked,DirectoryChanged)):return str(exc)
+    if isinstance(exc,(CleanupBlocked,DirectoryChanged,*CLOUD_STOP)):return str(exc)
     if isinstance(exc,httpx.HTTPStatusError):return '上游服务HTTP '+str(exc.response.status_code)+'；检查QB或115连接'
     if isinstance(exc,httpx.HTTPError):return 'QB或115网络连接失败；源文件保留'
     if isinstance(exc,FileNotFoundError):return '任务关联的本地文件或目录不存在；源文件保留'
@@ -127,6 +131,7 @@ def preview(g,ids,db,*,fresh=False,full_hash=False):
             inode=tuple(item['fp'][:2])
             if inode in seen:raise CleanupBlocked('同inode已有候选项，避免重复移动')
             seen.add(inode);results.append(item)
+        except CLOUD_STOP:raise
         except SeedProtected as exc:results.append({'id':row['id'],'local':row['local'],'state':'seed_protected','detail':str(exc)})
         except CleanupBlocked as exc:results.append({'id':row['id'],'local':row['local'],'state':'blocked','detail':str(exc)})
         except Exception as exc:
@@ -254,19 +259,24 @@ def restore(root,ident,*,writers_paused):
     plan['state']='restored';durable_save(path,plan)
     return {'id':ident,'state':'restored'}
 
-def context(root,db):
+def context(root,db,*,live_tokens=False):
     from . import settings
     from .pan_tokens import Tokens
     from .direct115 import NativeCloud
     p=Path(db);cfg=settings.load(p.with_name('service-settings.json'))
-    state=Tokens(p.with_name('pan115-tokens.json')).state(cfg['PAN115_ACCESS_TOKEN'],cfg['PAN115_REFRESH_TOKEN'])
-    if state['pending'] or not state['access'] or (state['expires'] and state['expires']<=time.time()+60):
-        raise CleanupBlocked('授权不可用；须先用原网关恢复授权，隔离工具不会刷新')
-    cfg={**cfg,'PAN115_ACCESS_TOKEN':state['access'],'PAN115_REFRESH_TOKEN':''}
+    tokens=None
+    if live_tokens:
+        from .token_broker import ReadOnlyTokens
+        tokens=ReadOnlyTokens(p.with_name('pan115-tokens.json'))
+    else:
+        state=Tokens(p.with_name('pan115-tokens.json')).state(cfg['PAN115_ACCESS_TOKEN'],cfg['PAN115_REFRESH_TOKEN'])
+        if state['pending'] or not state['access'] or (state['expires'] and state['expires']<=time.time()+60):
+            raise CleanupBlocked('授权不可用；须先用原网关恢复授权，隔离工具不会刷新')
+        cfg={**cfg,'PAN115_ACCESS_TOKEN':state['access'],'PAN115_REFRESH_TOKEN':''}
     mapped=Path(cfg['QB_MOUNT_PREFIX'])
     if cfg['QB_MOUNT_PREFIX'] and mapped.is_relative_to('/media'):
         cfg['QB_MOUNT_PREFIX']=str(root/mapped.relative_to('/media'))
-    return SimpleNamespace(root=root,prefix=cfg['CLOUD_PREFIX'],ol=NativeCloud(cfg),settings=cfg,db=p)
+    return SimpleNamespace(root=root,prefix=cfg['CLOUD_PREFIX'],ol=NativeCloud(cfg,tokens=tokens),settings=cfg,db=p)
 
 def main():
     p=argparse.ArgumentParser(description='批量核验与可恢复隔离；不会永久删除')

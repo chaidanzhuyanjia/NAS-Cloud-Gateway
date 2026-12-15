@@ -164,6 +164,9 @@ class Gateway:
                     row=call({'action':'operation','id':operation})
                 if self.stopping:return
                 self.store.finish_auto_release(operation,row.get('rows',[]),row.get('detail','自动释放未确认'))
+                if row.get('state')!='complete':
+                    self.store.cancel_auto_release(self.auto_session)
+                    return
                 if incremental:return
             except Exception as exc:
                 log_safe_failure('auto-release',exc)
@@ -289,8 +292,18 @@ async def lifespan(app):
     configure_cloud(app.state.g,values)
     if os.name=='posix':
         fd=os.open(Path(db).with_name('maintenance.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600);os.close(fd)
-    yield
-    app.state.g.close()
+    broker=None
+    if os.name=='posix' and env('WEB_CLEANUP_SOCKET'):
+        from .token_broker import RefreshBroker,refresh_current
+        def refresh(seed,rejected):
+            with app.state.config_lock:
+                g=app.state.g
+                refresh_current(g.pan_tokens,g.settings,seed,rejected)
+        broker=RefreshBroker(Path(db).with_name('pan115-tokens.json'),refresh)
+    try:yield
+    finally:
+        if broker:broker.close()
+        app.state.g.close()
 
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 def cookie_auth(req):

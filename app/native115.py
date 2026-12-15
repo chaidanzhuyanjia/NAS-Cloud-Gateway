@@ -16,6 +16,12 @@ class RapidMiss(ValueError):
     pass
 
 
+class APIError(ValueError):
+    def __init__(self,code):
+        self.code=code
+        super().__init__('115开放平台请求失败或授权已失效（业务码 '+code+'）')
+
+
 class DirectoryChanged(ValueError):
     """A read-only directory scan did not yield a consistent snapshot."""
 
@@ -39,15 +45,15 @@ class Native115:
                 headers={'Authorization':'Bearer '+t}
                 if self.bound_uid and self.checked_token!=t:
                     check=c.get(API+'/open/user/info',headers=headers)
-                    if check.status_code==401:return None,True
+                    if check.status_code==401:return {'code':'401'},True
                     check.raise_for_status(); identity=check.json()
                     code=str(identity.get('code','')) if isinstance(identity,dict) else ''
-                    if isinstance(identity,dict) and identity.get('state') is False and (code=='99' or code.startswith('401')):return None,True
+                    if isinstance(identity,dict) and identity.get('state') is False and (code=='99' or code.startswith('401')):return identity,True
                     if not isinstance(identity,dict) or identity.get('state') is not True or str((identity.get('data') or {}).get('user_id',''))!=self.bound_uid:
                         raise ValueError('115令牌账户身份变化，已停止操作')
                     self.checked_token=t
                 r = c.request(method, API+path, headers=headers, **kwargs)
-                if r.status_code == 401: return None, True
+                if r.status_code == 401: return {'code':'401'}, True
                 r.raise_for_status(); d = r.json()
             code = str(d.get('code','')) if isinstance(d,dict) else ''
             return d, isinstance(d,dict) and d.get('state') is False and (code=='99' or code.startswith('401'))
@@ -61,7 +67,7 @@ class Native115:
             code=str(d.get('code','')) if isinstance(d,dict) else ''
             if not re.fullmatch(r'[0-9]{1,12}',code):code='unknown'
             logging.getLogger('gateway').warning('115 API failure method=%s route=%s code=%s',method,path,code)
-            raise ValueError('115开放平台请求失败或授权已失效（业务码 '+code+'）')
+            raise APIError(code)
         return d
 
     def list_page(self,cid,offset):

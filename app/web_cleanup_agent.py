@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from .batch_cleanup import preview,move_batch,restore,context,safe_dir,ID,verified_scope,MAX_BULK,cleanup_failure,SeedProtected
+from .batch_cleanup import preview,move_batch,restore,context,safe_dir,ID,verified_scope,MAX_BULK,cleanup_failure,SeedProtected,CLOUD_STOP
 from .cleanup_tasks import durable_save
 from .host_cleanup import CleanupBlocked
 from .maintenance import maintenance_lock
@@ -114,10 +114,10 @@ class Service:
         from .gateway import log_safe_failure
         results=[]
         self.check_auto_intents(m)
-        stop=False
+        stop=False;halt=''
         for ident in m['ids']:
             if stop:
-                results.append({'id':ident,'state':'blocked','detail':'前一文件释放状态异常，停止后续自动删除'});continue
+                results.append({'id':ident,'state':'blocked','detail':halt or '前一文件释放状态异常，停止后续自动删除'});continue
             # An independent manifest per file allows unaffected files to proceed.
             # The job identifier is stable; existing manifests are never replayed.
             try:
@@ -130,6 +130,7 @@ class Service:
             except Exception as exc:
                 log_safe_failure('automatic-release',exc)
                 detail=cleanup_failure(exc)
+                if isinstance(exc,CLOUD_STOP):stop=True;halt=detail
                 state='seed_protected' if isinstance(exc,SeedProtected) else 'blocked'
                 try:
                     _,_,manifest=load_manifest(self.root,ident)
@@ -141,7 +142,7 @@ class Service:
                 except Exception:pass
                 if state=='seed_protected':self.mark_seed_protected(ident)
                 results.append({'id':ident,'state':state,'detail':detail})
-        return {'rows':results}
+        return {'rows':results,'halt':halt or ('隔离状态未确认，停止后续自动释放' if stop else '')}
 
     def check_bulk_item(self,operation,ident):
         if self.active!=operation:raise CleanupBlocked('批量释放授权已失效')
@@ -165,7 +166,7 @@ class Service:
             with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
                 current=c.execute('select local from jobs where id=?',(ident,)).fetchone()
             item={'id':ident,'local':current[0] if current else '', 'state':'blocked'}
-            stop=False
+            stop=False;halt=''
             try:
                 authorize=lambda:self.check_bulk_item(row['id'],ident)
                 authorize()
@@ -180,6 +181,7 @@ class Service:
                 from .gateway import log_safe_failure
                 log_safe_failure('bulk-release',exc)
                 item['detail']=cleanup_failure(exc)
+                if isinstance(exc,CLOUD_STOP):stop=True;halt=item['detail']
                 if isinstance(exc,SeedProtected):item['state']='seed_protected'
                 try:
                     _,_,manifest=load_manifest(self.root,ident)
@@ -197,7 +199,7 @@ class Service:
                 reason=item['detail'];row['reasons'][reason]=row['reasons'].get(reason,0)+1
             row['detail']=f"已处理 {row['processed']}/{row['total']}；已释放 {row['released']}；QB保护 {row['seed_protected']}；其他保留或待核对 {row['retained']}"
             with self.lock:self.save(row)
-            if stop:raise CleanupBlocked(row['detail']+'；存在未确认隔离状态，未处理的文件保留')
+            if stop:raise CleanupBlocked(row['detail']+'；'+(halt or '存在未确认隔离状态')+'；剩余文件保留，请恢复连接后重新清理')
         return {'rows':row['rows']}
 
     def start(self,m):
@@ -231,7 +233,7 @@ class Service:
                 action=row['action'];self.require_idle(allow_queued=action=='auto_release')
                 if action=='restore':result=restore(self.root,m['batch'],writers_paused=True)
                 else:
-                    g=context(self.root,self.db)
+                    g=context(self.root,self.db,live_tokens=True)
                     if action=='bulk_release':result=self.bulk_release(g,row,m)
                     elif action=='auto_release':result=self.automatic(g,m)
                     elif action=='preview':result={'rows':preview(g,m['ids'],self.db,fresh=True)}
@@ -239,7 +241,8 @@ class Service:
                     else:result=release(g,m['batch'],writers_paused=True,playback_confirmed=True,confirmed=True)
                 if action in ('preview','auto_release','bulk_release'):row['rows']=result['rows']
                 else:row['batch']=result['id']
-                row.update(state='complete',detail=row['detail'] if action=='bulk_release' else '检查完成' if action=='preview' else '操作已完成')
+                halt=result.get('halt','')
+                row.update(state='blocked' if halt else 'complete',detail=halt or (row['detail'] if action=='bulk_release' else '检查完成' if action=='preview' else '操作已完成'))
         except Exception as exc:
             log_safe_failure('web-cleanup',exc)
             row.update(state='blocked',detail=cleanup_failure(exc)+'；不自动重试')

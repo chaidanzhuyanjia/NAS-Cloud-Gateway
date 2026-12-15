@@ -76,7 +76,8 @@ def associate(g, cloud, strm_directory):
     pickcode=None; pickcode_status='未配置'
     endpoint=g.settings.get('MP_STRM_ENDPOINT','')
     if endpoint:
-        from .native115 import native_matches, PICK
+        from .native115 import native_matches, PICK, APIError
+        from .pan_tokens import TokenUnavailable
         from .gateway import cloudpath, remote_sha1
         import httpx
         try:
@@ -85,6 +86,7 @@ def associate(g, cloud, strm_directory):
             if digest and native_matches(row,remote.get('size'),digest) and isinstance(code,str) and PICK.fullmatch(code):
                 pickcode=code; pickcode_status='原生元数据交叉核验一致'
             else: pickcode_status='原生元数据不一致'
+        except (APIError,TokenUnavailable):raise
         except (ValueError,OSError,httpx.HTTPError): pickcode_status='原生查询失败'
     strm = find_strm(g.root, cloud, g.settings.get('STRM_URL_PREFIX',''), strm_directory,pickcode=pickcode,endpoint=endpoint)
     strm['pickcode_status']=pickcode_status

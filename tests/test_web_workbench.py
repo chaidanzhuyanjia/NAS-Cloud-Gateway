@@ -73,6 +73,25 @@ class WorkbenchTests(unittest.TestCase):
                 self.assertEqual(verified_scope(root/'db')[0],[])
             finally:svc.pool.shutdown()
 
+    def test_bulk_auth_failure_stops_remaining_files(self):
+        from app.native115 import APIError
+        from app.batch_cleanup import verified_scope
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db');ids=s.add_many([('a','a','rapid'),('b','b','rapid')])
+            for ident in ids:s.claim(ident);s.update(ident,'verified')
+            _,digest=verified_scope(root/'db')
+            svc=Service(root,root/'db',control);op='a'*24;svc.active=op
+            row={'id':op,'action':'bulk_release','state':'running'}
+            try:
+                with patch('app.qb_index.get'),patch('app.web_cleanup_agent.move_batch',side_effect=APIError('40140125')) as move,patch('app.web_cleanup_agent.release') as release_file:
+                    with self.assertRaisesRegex(CleanupBlocked,'40140125'):
+                        svc.bulk_release(SimpleNamespace(settings={}),row,{'scope_count':2,'scope_digest':digest})
+                    move.assert_called_once();release_file.assert_not_called()
+                self.assertEqual(row['processed'],1)
+                self.assertEqual(s.page(state='verified')['total'],2)
+            finally:svc.pool.shutdown()
+
     def test_bulk_checks_each_file_and_keeps_failed(self):
         from app.batch_cleanup import verified_scope
         with tempfile.TemporaryDirectory() as t:

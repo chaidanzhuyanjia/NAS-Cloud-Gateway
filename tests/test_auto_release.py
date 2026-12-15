@@ -195,3 +195,40 @@ class AutoReleaseFileTests(unittest.TestCase):
                 self.assertEqual(read.call_count,2)
             self.assertFalse(p.exists())
             self.assertFalse((root/'.nas115-isolation'/ident/'files/movies/a.mkv').exists())
+
+class CleanupTokenTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='posix','requires Unix socket')
+    def test_cleanup_reuses_gateway_rotation_after_40140125(self):
+        import httpx
+        from app.native115 import Native115
+        from app.pan_tokens import Tokens,REFRESH_URL
+        from app.token_broker import ReadOnlyTokens,RefreshBroker,refresh_current
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'tokens.json';calls=[]
+            values={'PAN115_ACCESS_TOKEN':'a1','PAN115_REFRESH_TOKEN':'r1'}
+            def handler(req):
+                calls.append(str(req.url))
+                if str(req.url)==REFRESH_URL:
+                    return httpx.Response(200,json={'code':0,'data':{'access_token':'a2','refresh_token':'r2','expires_in':3600}})
+                if req.headers['Authorization']=='Bearer a1':return httpx.Response(200,json={'state':False,'code':40140125})
+                self.assertEqual(req.headers['Authorization'],'Bearer a2')
+                return httpx.Response(200,json={'state':True})
+            transport=httpx.MockTransport(handler);manager=Tokens(p)
+            broker=RefreshBroker(p,lambda seed,rejected:refresh_current(manager,values,seed,rejected,transport=transport))
+            try:
+                client=Native115('a1','0',transport,ReadOnlyTokens(p),'r1')
+                client.request('GET','/open/ufile/files')
+                client.request('GET','/open/ufile/files')
+                self.assertEqual(calls.count(REFRESH_URL),1)
+                self.assertEqual(manager.state('a1','r1')['refresh'],'r2')
+                self.assertEqual(broker.path.stat().st_mode & 0o777,0o600)
+            finally:broker.close()
+
+    @unittest.skipUnless(os.name=='posix','requires Unix socket')
+    def test_missing_broker_fails_closed_without_refresh(self):
+        from app.pan_tokens import TokenUnavailable
+        from app.token_broker import ReadOnlyTokens
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'tokens.json'
+            with self.assertRaises(TokenUnavailable):ReadOnlyTokens(p).access('a1','r1',rejected='a1')
+            self.assertFalse(p.exists())

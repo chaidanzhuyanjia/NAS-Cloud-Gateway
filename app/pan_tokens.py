@@ -10,6 +10,10 @@ from .settings import save
 REFRESH_URL = 'https://passportapi.115.com/open/refreshToken'
 
 
+class TokenUnavailable(ValueError):
+    """Authorization cannot safely be used or refreshed."""
+
+
 class Tokens:
     def __init__(self, path):
         self.path = Path(path)
@@ -27,12 +31,12 @@ class Tokens:
         with self.lock:
             row = self.state(access, refresh)
             if row['pending']:
-                raise ValueError('115刷新结果不明确，请重新授权并保存新的令牌')
+                raise TokenUnavailable('115刷新结果不明确，请重新授权并保存新的令牌')
             expired = row['expires'] and row['expires'] <= time.time()+60
             if row['access'] and not expired and (rejected is None or rejected != row['access']):
                 return row['access']
             if not row['refresh']:
-                raise ValueError('115授权已失效，请更新令牌')
+                raise TokenUnavailable('115授权已失效，请更新令牌')
             # Persist uncertainty before consuming a potentially single-use token.
             save(self.path, {**row, 'pending': True})
             try:
@@ -50,6 +54,6 @@ class Tokens:
             except (httpx.ConnectTimeout,httpx.ConnectError,httpx.PoolTimeout):
                 # No established HTTP request: preserve the original seed for a later explicit request.
                 save(self.path,{**row,'pending':False})
-                raise ValueError('115刷新连接失败，未确认发送请求；可重新检查连接') from None
+                raise TokenUnavailable('115刷新连接失败，未确认发送请求；可重新检查连接') from None
             except (OSError, ValueError, httpx.HTTPError, AttributeError, TypeError):
-                raise ValueError('115刷新未确认，请重新授权；未自动重复刷新') from None
+                raise TokenUnavailable('115刷新未确认，请重新授权；未自动重复刷新') from None
