@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .batch_cleanup import preview,move_batch,restore,context,safe_dir,ID,verified_scope,MAX_BULK,cleanup_failure,SeedProtected,CLOUD_STOP
 from .cleanup_tasks import durable_save
 from .host_cleanup import CleanupBlocked
-from .maintenance import maintenance_lock
+from .maintenance import maintenance_lock, admission_lock
 from .isolation_release import release,load_manifest
 
 class Service:
@@ -74,7 +74,7 @@ class Service:
             recent=sorted(self.records.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:10]
             rows=[json.loads(p.read_text()) for p in recent]
             for row in rows:
-                row.pop('request',None)
+                row.pop('request',None);row.pop('scope_ids',None)
                 if row['action']=='bulk_release':row['rows']=row.get('rows',[])[-30:]
                 if 'rows' in row:row['rows']=[{k:v for k,v in x.items() if k in ('id','local','cloud','bytes','state','detail')} for x in row['rows']]
             batches=self.manifest_rows()
@@ -100,11 +100,10 @@ class Service:
         with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
             row=c.execute("""select 1 from auto_release a join jobs j on j.id=a.job_id
                 where a.operation=? and a.job_id=? and a.state='sent' and j.state='verified' and j.mode in ('rapid','upload')
-                and not exists(select 1 from jobs other where other.local=j.local and other.id!=j.id
+                and not exists(select 1 from jobs other where (other.local=j.local or other.cloud=j.cloud) and other.id!=j.id
                     and other.state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted'))
-                and not exists(select 1 from jobs where state in ('hashing','uploading','verifying'))
                 """,(operation,ident)).fetchone()
-        if not row:raise CleanupBlocked('自动释放授权失效、迁移仍在运行或其他任务仍需本地文件；不继续删除')
+        if not row:raise CleanupBlocked('自动释放授权失效或其他任务仍需本地文件/云端目标；不继续删除')
 
     def mark_seed_protected(self,ident):
         if not ID.fullmatch(ident):raise ValueError('任务编号无效')
@@ -148,14 +147,15 @@ class Service:
         if self.active!=operation:raise CleanupBlocked('批量释放授权已失效')
         with closing(sqlite3.connect(self.db.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
             valid=c.execute("""select 1 from jobs j where j.id=? and j.state='verified'
-                and not exists(select 1 from jobs where state in ('queued','hashing','uploading','verifying'))
-                and not exists(select 1 from jobs other where other.local=j.local and other.id!=j.id
-                    and other.state in ('missed','blocked','interrupted'))""",(ident,)).fetchone()
+                and not exists(select 1 from jobs other where (other.local=j.local or other.cloud=j.cloud) and other.id!=j.id
+                    and other.state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted'))""",(ident,)).fetchone()
         if not valid:raise CleanupBlocked('任务状态变化或其他未完成任务仍需本地文件')
 
     def bulk_release(self,g,row,m):
-        ids,digest=verified_scope(self.db)
-        if len(ids)!=m['scope_count'] or digest!=m['scope_digest']:raise CleanupBlocked('待释放清单已变化，请刷新并重新确认全部任务')
+        ids=row.get('scope_ids')
+        if ids is None:
+            ids,digest=verified_scope(self.db)
+            if len(ids)!=m['scope_count'] or digest!=m['scope_digest']:raise CleanupBlocked('待释放清单已变化，请刷新并重新确认全部任务')
         # Global guards before processing; do not repeatedly attempt every file
         # when the same QB connection/mapping is unavailable.
         from .qb_index import get
@@ -220,20 +220,26 @@ class Service:
             if self.path(ident).exists():
                 old=self.read(ident)
                 if old['action']!=action or old.get('request')!=m:raise ValueError('操作编号已使用')
-                return {k:v for k,v in old.items() if k!='request'}
+                return {k:v for k,v in old.items() if k not in ('request','scope_ids')}
             if action=='auto_release':self.check_auto_intents(m)
             if self.active:raise ValueError('已有清理操作正在运行')
-            row={'id':ident,'action':action,'state':'running','created':time.time(),'detail':'正在检查，请勿启动新的下载或整理','request':m.copy()}
-            self.save(row);self.active=ident;self.pool.submit(self.run,row,m.copy());return {k:v for k,v in row.items() if k!='request'}
+            row={'id':ident,'action':action,'state':'running','created':time.time(),'detail':'正在检查；可迁移其他影片，请勿启动外部下载或整理','request':m.copy()}
+            if action=='bulk_release':
+                ids,digest=verified_scope(self.db)
+                if len(ids)!=m['scope_count'] or digest!=m['scope_digest']:raise CleanupBlocked('待释放清单已变化，请刷新并重新确认全部任务')
+                row['scope_ids']=ids
+            self.save(row);self.active=ident;self.pool.submit(self.run,row,m.copy());return {k:v for k,v in row.items() if k not in ('request','scope_ids')}
 
     def run(self,row,m):
         from .gateway import log_safe_failure
         try:
-            with maintenance_lock(self.db,exclusive=True):
-                action=row['action'];self.require_idle(allow_queued=action=='auto_release')
+            action=row['action']
+            with maintenance_lock(self.db,exclusive=action=='restore'):
+                if action=='restore':self.require_idle()
                 if action=='restore':result=restore(self.root,m['batch'],writers_paused=True)
                 else:
                     g=context(self.root,self.db,live_tokens=True)
+                    g.admission_guard=lambda:admission_lock(self.db,exclusive=True,wait=True)
                     if action=='bulk_release':result=self.bulk_release(g,row,m)
                     elif action=='auto_release':result=self.automatic(g,m)
                     elif action=='preview':result={'rows':preview(g,m['ids'],self.db,fresh=True)}
@@ -251,12 +257,14 @@ class Service:
 
     def dispatch(self,m):
         if not isinstance(m,dict):raise ValueError('请求格式异常')
+        if m=={'action':'availability'}:
+            with self.lock:return {'available':True,'busy':self.active is not None}
         if m.get('action')=='status' and set(m)<= {'action','offset'}:
             offset=m.get('offset',0)
             if type(offset) is not int or not 0<=offset<=1000000:raise ValueError('分页参数异常')
             return self.status(offset)
         if m.get('action')=='operation' and set(m)=={'action','id'}:
-            with self.lock:return {k:v for k,v in self.read(m['id']).items() if k!='request'}
+            with self.lock:return {k:v for k,v in self.read(m['id']).items() if k not in ('request','scope_ids')}
         return self.start(m)
 
 class Handler(socketserver.StreamRequestHandler):

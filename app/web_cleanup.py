@@ -56,7 +56,7 @@ def install(app,auth,mutation):
         if data.action in ('isolate','release'):m['playback_confirmed']=data.playback_confirmed
         if data.action=='release':m['confirmed']=data.confirmed
         with req.app.state.config_lock:
-            if req.app.state.g.store.active_count():raise HTTPException(409,'请先让迁移结束或取消排队任务')
+            if data.action=='restore' and req.app.state.g.store.active_count():raise HTTPException(409,'恢复隔离文件前请先让迁移结束或取消排队任务')
             try:return call(m)
             except OSError:raise HTTPException(503,'清理连接未确认，请刷新任务页查看操作记录，不要重复提交') from None
             except ValueError as e:raise HTTPException(409,str(e)) from None

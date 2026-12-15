@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import stat
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from .host_cleanup import CleanupBlocked, locate_all, open_parent, host_open_handles, file_fp
@@ -40,12 +40,15 @@ def valid_cleanup_path(rel, expanded=False):
     if not expanded:return len(seg)>=2 and seg[0] in ROOTS
     return not any(x.startswith('.') or excluded(x) or x.casefold()=='strm' for x in seg)
 
-def ensure_aliases_unused(db,ident,aliases):
-    if len(aliases)<2:return
+def ensure_aliases_unused(db,ident,aliases,cloud=None):
+    # Also protect single-link sources and cloud targets. Called again under
+    # the admission gate immediately before local filesystem mutations.
+    names=set(aliases)
     with closing(sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as c:
-        names=set(aliases)
-        for (local,) in c.execute("select local from jobs where id!=? and state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted','verified','seed_protected')",(ident,)):
-            if local in names:raise CleanupBlocked('另有任务引用同一硬链接，请先处理该任务')
+        for local,target,state in c.execute("select local,cloud,state from jobs where id!=? and state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted','verified','seed_protected')",(ident,)):
+            unfinished=state not in ('verified','seed_protected')
+            if (local in names and (unfinished or len(names)>1)) or (unfinished and cloud is not None and target==cloud):
+                raise CleanupBlocked('另有任务引用同一本地文件、硬链接或云端目标，请先处理该任务')
 
 
 def verified_scope(db):
@@ -127,7 +130,7 @@ def preview(g,ids,db,*,fresh=False,full_hash=False):
         try:
             if row.get('missing_evidence'):raise CleanupBlocked('该任务缺少有效核验证据，请重新核验')
             item=check(g,row,roots,qb,full_hash=full_hash)
-            ensure_aliases_unused(db,item['id'],item['paths'])
+            ensure_aliases_unused(db,item['id'],item['paths'],item['cloud'])
             inode=tuple(item['fp'][:2])
             if inode in seen:raise CleanupBlocked('同inode已有候选项，避免重复移动')
             seen.add(inode);results.append(item)
@@ -185,50 +188,54 @@ def move_batch(g,ids,db,*,writers_paused,playback_confirmed,batch_id=None,automa
         from .isolation_release import check_ranges
         for item in good:
             if len(set(item['paths']))!=item['fp'][-1] or item['local'] not in item['paths'] or any(not valid_cleanup_path(rel,True) for rel in item['paths']):raise CleanupBlocked('硬链接清单不完整或包含受保护路径')
-            ensure_aliases_unused(db,item['id'],item['paths'])
+            ensure_aliases_unused(db,item['id'],item['paths'],item['cloud'])
             src=safe_local(root,item['local']);remote=g.ol.get(item['cloud_path'])
             check_ranges(g,item,remote,src,item['bytes'])
             if fingerprint(src)!=tuple(item['fp']):raise CleanupBlocked('读取期间本地文件变化')
-    if automated:authorization_check()
-    q=root/'.nas115-isolation'
-    private_dir(q)
-    ident=batch_id or secrets.token_hex(12)
-    if not ID.fullmatch(ident):raise CleanupBlocked('隔离编号无效')
-    folder=q/ident
-    if folder.exists():raise CleanupBlocked('隔离批次已存在；禁止重复执行')
-    private_dir(folder)
-    journal=folder/'manifest.json'
-    plan={'version':1,'id':ident,'state':'moving','items':good,'moves':[],'expanded_aliases':True}
-    for item in good:
-        for rel in item['paths']:
-            src=safe_local(root,rel)
-            dest=folder/'files'/rel
-            dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-            safe_dir(dest.parent)
-            if fingerprint(src)!=tuple(item['fp']) or src.stat().st_dev!=dest.parent.stat().st_dev:
-                raise CleanupBlocked('文件变化或不在同一文件系统')
-            plan['moves'].append({'src':rel,'dst':dest.relative_to(folder).as_posix(),'fp':item['fp'],'state':'pending'})
-    durable_save(journal,plan)
-    try:
-        qb=get(g.settings,fresh=True)
+    qb=get(g.settings,fresh=True)
+    guard=getattr(g,'admission_guard',None)
+    with guard() if guard else nullcontext():
+        for item in good:ensure_aliases_unused(db,item['id'],item['paths'],item['cloud'])
+        if automated:authorization_check()
+        q=root/'.nas115-isolation'
+        private_dir(q)
+        ident=batch_id or secrets.token_hex(12)
+        if not ID.fullmatch(ident):raise CleanupBlocked('隔离编号无效')
+        folder=q/ident
+        if folder.exists():raise CleanupBlocked('隔离批次已存在；禁止重复执行')
+        private_dir(folder)
+        journal=folder/'manifest.json'
+        plan={'version':1,'id':ident,'state':'moving','items':good,'moves':[],'expanded_aliases':True}
         for item in good:
-            # Refresh QB before moving, never authorize execution using preview cache.
-            if references(qb,item['fp'][:2],[safe_local(root,rel) for rel in item['paths']]) or host_open_handles(tuple(item['fp'])):
-                raise CleanupBlocked('存在QB引用或打开句柄')
-        for move in plan['moves']:
-            if automated:authorization_check()
-            src=safe_local(root,move['src']);dst=folder/move['dst']
-            fp=fingerprint(src);expected=tuple(move['fp'])
-            # rename changes ctime of all hardlinks, preserve dev/ino/size/mtime/nlink.
-            if fp[:4]!=expected[:4] or fp[-1]!=expected[-1]:raise CleanupBlocked('隔离前文件状态变化')
-            move['state']='moving';durable_save(journal,plan)
-            rename_no_replace(src,dst)
-            move['state']='isolated';durable_save(journal,plan)
-        plan['state']='isolated';durable_save(journal,plan)
-    except BaseException:
-        plan['state']='interrupted';durable_save(journal,plan)
-        raise
-    return {'id':ident,'state':'isolated','files':len(plan['moves']),'released_bytes':0}
+            for rel in item['paths']:
+                src=safe_local(root,rel)
+                dest=folder/'files'/rel
+                dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                safe_dir(dest.parent)
+                if fingerprint(src)!=tuple(item['fp']) or src.stat().st_dev!=dest.parent.stat().st_dev:
+                    raise CleanupBlocked('文件变化或不在同一文件系统')
+                plan['moves'].append({'src':rel,'dst':dest.relative_to(folder).as_posix(),'fp':item['fp'],'state':'pending'})
+        durable_save(journal,plan)
+        try:
+            for item in good:
+                # Refresh QB before moving, never authorize execution using preview cache.
+                if references(qb,item['fp'][:2],[safe_local(root,rel) for rel in item['paths']]) or host_open_handles(tuple(item['fp'])):
+                    raise CleanupBlocked('存在QB引用或打开句柄')
+            for move in plan['moves']:
+                if automated:authorization_check()
+                src=safe_local(root,move['src']);dst=folder/move['dst']
+                fp=fingerprint(src);expected=tuple(move['fp'])
+                # rename changes ctime of all hardlinks, preserve dev/ino/size/mtime/nlink.
+                if fp[:4]!=expected[:4] or fp[-1]!=expected[-1]:raise CleanupBlocked('隔离前文件状态变化')
+                move['state']='moving';durable_save(journal,plan)
+                rename_no_replace(src,dst)
+                move['state']='isolated';durable_save(journal,plan)
+            plan['state']='isolated';durable_save(journal,plan)
+        except BaseException:
+            plan['state']='interrupted';durable_save(journal,plan)
+            raise
+        return {'id':ident,'state':'isolated','files':len(plan['moves']),'released_bytes':0}
+
 
 def restore(root,ident,*,writers_paused):
     from .gateway import safe_local,fingerprint,parts

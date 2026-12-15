@@ -76,14 +76,14 @@ class JobStore:
                 raise
         return ids
 
-    def next_auto_release(self,session,operation,*,incremental=False):
+    def next_auto_release(self,session,operation,*,incremental=False,concurrent=False):
         # Only between actual file transfers, never while a file is in flight.
         with closing(self.db()) as c:
             c.execute('begin immediate')
             try:
                 running=c.execute("select 1 from jobs where state in ('hashing','uploading','verifying') limit 1").fetchone()
                 queued=c.execute("select 1 from jobs where state='queued' limit 1").fetchone()
-                if running or (queued and not incremental) or c.execute('select paused from queue_control where id=1').fetchone()[0]:
+                if (not concurrent and (running or (queued and not incremental))) or c.execute('select paused from queue_control where id=1').fetchone()[0]:
                     c.rollback();return []
                 # Do not discard authorizations belonging to still-queued files.
                 c.execute("""update auto_release set state='skipped',detail='迁移未成功或记录已取消'
@@ -92,12 +92,12 @@ class JobStore:
                     where session=? and state='pending_duplicate' and not exists(select 1 from jobs j where j.id=auto_release.job_id and j.state in ('queued','hashing','uploading','verifying'))""",(session,))
                 # Another unfinished/retryable job may still need this source.
                 # Hardlink aliases are separately rejected by the cleanup agent.
-                conflict="""exists(select 1 from jobs other where other.local=j.local and other.id!=j.id
+                conflict="""exists(select 1 from jobs other where (other.local=j.local or other.cloud=j.cloud) and other.id!=j.id
                     and other.state in ('queued','hashing','uploading','verifying','missed','blocked','interrupted'))"""
                 ids=[x[0] for x in c.execute("""select a.job_id from auto_release a join jobs j on j.id=a.job_id
                     where a.session=? and a.state='pending' and j.state='verified' and not """+conflict+
                     " order by j.updated,j.id limit ?",(session,1 if incremental else 24))]
-                if not queued and not ids:
+                if not queued and not running and not ids:
                     held=[x[0] for x in c.execute("""select a.job_id from auto_release a join jobs j on j.id=a.job_id
                         where a.session=? and a.state='pending' and j.state='verified' and """+conflict,(session,))]
                     for ident in held:

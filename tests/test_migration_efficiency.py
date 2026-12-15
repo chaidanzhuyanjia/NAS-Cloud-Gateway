@@ -105,3 +105,38 @@ class EfficiencyTests(unittest.TestCase):
                 self.assertEqual(s.auto_summary(g.auto_session),{'sent':1,'skipped':1})
                 self.assertTrue(p.exists())  # only the cleanup service can unlink
             finally:g.close()
+
+class ParallelSchedulerTests(unittest.TestCase):
+    def test_two_workers_and_round_robin_between_batches(self):
+        import threading,time
+        from concurrent.futures import ThreadPoolExecutor
+        from app.batch_scheduler import BatchScheduler
+        lock=threading.Lock();started=[];release={i:threading.Event() for i in 'abcdeXYZ'}
+        def work(i,j):
+            with lock:started.append(i)
+            if not release[i].wait(8):raise RuntimeError('test timed out')
+        def until(test):
+            end=time.monotonic()+5
+            while not test():
+                if time.monotonic()>end:self.fail('scheduler did not progress: '+str(started))
+                time.sleep(.01)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sched=BatchScheduler(pool,2,lambda:False,lambda i:True)
+            try:
+                sched.submit_batch(work,[(x,None) for x in 'abcde'])
+                until(lambda:len(started)==2);self.assertEqual(set(started),{'a','b'})
+                sched.submit_batch(work,[(x,None) for x in 'XYZ'])
+                release['a'].set();until(lambda:'c' in started)
+                release['b'].set();until(lambda:'X' in started)
+                self.assertNotIn('d',started)
+            finally:
+                sched.close()
+                for event in release.values():event.set()
+
+    def test_parallel_auto_candidate_does_not_block_other_running_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            s=JobStore(Path(t)/'db');session='a'*24;op='b'*24
+            a,b=s.add_many([('a','a','rapid'),('b','b','rapid')],auto_session=session)
+            s.claim(a);s.update(a,'verified');s.claim(b)
+            self.assertEqual(s.next_auto_release(session,op,incremental=True,concurrent=True),[a])
+            self.assertEqual(s.auto_summary(session),{'pending':1,'sent':1})

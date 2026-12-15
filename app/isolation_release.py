@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 from collections import Counter
+from contextlib import nullcontext
 from .batch_cleanup import ID,ROOTS,safe_dir,valid_cleanup_path,ensure_aliases_unused
 from .cleanup_tasks import durable_save
 from .host_cleanup import CleanupBlocked,open_parent,file_fp,host_open_handles
@@ -61,7 +62,7 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
         exp=tuple(item['fp']);inode=exp[:2]
         if inode in seen or inode not in groups:raise CleanupBlocked('隔离文件身份异常')
         seen.add(inode);entries=groups[inode]
-        if getattr(g,'db',None) is not None:ensure_aliases_unused(g.db,item['id'],[m['src'] for _,m,_ in entries])
+        if getattr(g,'db',None) is not None:ensure_aliases_unused(g.db,item['id'],[m['src'] for _,m,_ in entries],item['cloud'])
         if len(entries)!=exp[-1] or references(qb,inode,[safe_local(root,m['src']) for _,m,_ in entries]) or host_open_handles(exp):raise CleanupBlocked('文件存在未识别链接、做种引用或正在使用')
         if item.get('cloud_base')!=g.ol.base or item.get('cloud_path')!=cloudpath(g.prefix,item['cloud']):raise CleanupBlocked('115账户或目标位置变化')
         remote=g.ol.get(item['cloud_path'])
@@ -73,30 +74,37 @@ def release(g,ident,*,writers_paused,playback_confirmed,confirmed,automated=Fals
         check_ranges(g,item,remote,dest,exp[2])
     if seen!=set(groups):raise CleanupBlocked('隔离记录与文件不一致')
     qb=get(g.settings,fresh=True)
-    for inode,entries in groups.items():
-        if references(qb,inode,[safe_local(root,m['src']) for _,m,_ in entries]) or host_open_handles(entries[0][2]):raise CleanupBlocked('文件正在使用')
-        for dest,m,fp in entries:
-            if fingerprint(dest)!=fp or safe_local(root,m['src']).exists():raise CleanupBlocked('隔离文件或原位置变化')
-    if automated:authorization_check()
-    before=os.statvfs(folder);free=before.f_bavail*before.f_frsize
-    removed=Counter();plan['state']='releasing';durable_save(journal,plan)
-    try:
+    guard=getattr(g,'admission_guard',None)
+    with guard() if guard else nullcontext():
+        if getattr(g,'db',None) is not None:
+            for item in items:
+                entries=groups[tuple(item['fp'][:2])]
+                ensure_aliases_unused(g.db,item['id'],[m['src'] for _,m,_ in entries],item['cloud'])
         for inode,entries in groups.items():
+            if references(qb,inode,[safe_local(root,m['src']) for _,m,_ in entries]) or host_open_handles(entries[0][2]):raise CleanupBlocked('文件正在使用')
             for dest,m,fp in entries:
-                fd=open_parent(dest)
-                try:
-                    current=file_fp(os.stat(dest.name,dir_fd=fd,follow_symlinks=False))
-                    if current[:4]!=fp[:4] or current[-1]!=fp[-1]-removed[inode] or (not removed[inode] and current!=fp):raise CleanupBlocked('释放过程中发现文件变化')
-                    if host_open_handles(current):raise CleanupBlocked('隔离文件正在使用')
-                    if automated:authorization_check()
-                    m['state']='releasing';durable_save(journal,plan)
-                    os.unlink(dest.name,dir_fd=fd);os.fsync(fd);removed[inode]+=1
-                    m['state']='released';durable_save(journal,plan)
-                finally:os.close(fd)
-        after=os.statvfs(folder)
-        plan['observed_free_bytes_delta']=after.f_bavail*after.f_frsize-free
-        plan['state']='released';durable_save(journal,plan)
-    except BaseException:
-        plan['state']='release_interrupted';durable_save(journal,plan)
-        raise
-    return {'id':ident,'state':'released','logical_bytes':sum(x['bytes'] for x in items),'observed_free_bytes_delta':plan['observed_free_bytes_delta']}
+                if fingerprint(dest)!=fp or safe_local(root,m['src']).exists():raise CleanupBlocked('隔离文件或原位置变化')
+        if automated:authorization_check()
+        before=os.statvfs(folder);free=before.f_bavail*before.f_frsize
+        removed=Counter();plan['state']='releasing';durable_save(journal,plan)
+        try:
+            for inode,entries in groups.items():
+                for dest,m,fp in entries:
+                    fd=open_parent(dest)
+                    try:
+                        current=file_fp(os.stat(dest.name,dir_fd=fd,follow_symlinks=False))
+                        if current[:4]!=fp[:4] or current[-1]!=fp[-1]-removed[inode] or (not removed[inode] and current!=fp):raise CleanupBlocked('释放过程中发现文件变化')
+                        if host_open_handles(current):raise CleanupBlocked('隔离文件正在使用')
+                        if automated:authorization_check()
+                        m['state']='releasing';durable_save(journal,plan)
+                        os.unlink(dest.name,dir_fd=fd);os.fsync(fd);removed[inode]+=1
+                        m['state']='released';durable_save(journal,plan)
+                    finally:os.close(fd)
+            after=os.statvfs(folder)
+            plan['observed_free_bytes_delta']=after.f_bavail*after.f_frsize-free
+            plan['state']='released';durable_save(journal,plan)
+        except BaseException:
+            plan['state']='release_interrupted';durable_save(journal,plan)
+            raise
+        return {'id':ident,'state':'released','logical_bytes':sum(x['bytes'] for x in items),'observed_free_bytes_delta':plan['observed_free_bytes_delta']}
+

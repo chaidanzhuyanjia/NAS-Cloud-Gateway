@@ -233,3 +233,39 @@ class CleanupTokenTests(unittest.TestCase):
             p=Path(t)/'tokens.json'
             with self.assertRaises(TokenUnavailable):ReadOnlyTokens(p).access('a1','r1',rejected='a1')
             self.assertFalse(p.exists())
+
+class ConcurrentCleanupTests(unittest.TestCase):
+    def test_active_unrelated_job_does_not_invalidate_intent(self):
+        from app.batch_cleanup import ensure_aliases_unused
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();control=root/'control';control.mkdir()
+            s=JobStore(root/'db');session='a'*24;op='b'*24
+            a=s.add_many([('movies/a.mkv','a.mkv','rapid')],auto_session=session)[0]
+            s.claim(a);s.update(a,'verified')
+            b=s.add('movies/b.mkv','b.mkv','rapid');s.claim(b)
+            self.assertEqual(s.next_auto_release(session,op,incremental=True,concurrent=True),[a])
+            svc=Service(root,root/'db',control)
+            try:
+                svc.check_one_auto_intent(op,a)
+                ensure_aliases_unused(root/'db',a,['movies/a.mkv'],'a.mkv')
+                c=s.add('movies/a.mkv','c.mkv','rapid')
+                with self.assertRaises(CleanupBlocked):svc.check_one_auto_intent(op,a)
+                with self.assertRaises(CleanupBlocked):ensure_aliases_unused(root/'db',a,['movies/a.mkv'],'a.mkv')
+                s.cancel(c)
+                s.add('movies/c.mkv','a.mkv','rapid')
+                with self.assertRaises(CleanupBlocked):ensure_aliases_unused(root/'db',a,['movies/a.mkv'],'a.mkv')
+            finally:svc.pool.shutdown()
+
+    @unittest.skipUnless(os.name=='posix','requires flock')
+    def test_final_mutation_gate_excludes_admission(self):
+        from app.maintenance import admission_lock,maintenance_lock
+        with tempfile.TemporaryDirectory() as t:
+            db=Path(t)/'db'
+            with maintenance_lock(db,create=True),admission_lock(db,create=True):pass
+            with maintenance_lock(db,create=True):
+                with maintenance_lock(db),admission_lock(db,exclusive=True):
+                    with self.assertRaises(ValueError):
+                        with admission_lock(db):pass
+                with admission_lock(db):pass
+                with self.assertRaises(ValueError):
+                    with maintenance_lock(db,exclusive=True):pass

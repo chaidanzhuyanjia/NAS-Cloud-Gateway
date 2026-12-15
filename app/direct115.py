@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import threading
+from functools import wraps
 import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -209,6 +210,13 @@ class OSSUpload:
         finally:
             if self.session is not None:self.session.session.close()
 
+def namespace_serialized(fn):
+    @wraps(fn)
+    def guarded(self,*args,**kwargs):
+        with self._namespace_lock:return fn(self,*args,**kwargs)
+    return guarded
+
+
 class NativeCloud:
     """Adapter exposes the existing filesystem contract without an OpenList server."""
     direct=True
@@ -219,6 +227,7 @@ class NativeCloud:
         self.token=bool(values.get('PAN115_ACCESS_TOKEN') or (tokens and values.get('PAN115_REFRESH_TOKEN')))
         self.native=Native115(values.get('PAN115_ACCESS_TOKEN',''),values.get('PAN115_ROOT_CID',''),tokens=tokens,refresh=values.get('PAN115_REFRESH_TOKEN',''),transport=transport) if self.token and values.get('PAN115_ROOT_CID') else None
         self._uid=None;self._lock=threading.RLock()
+        self._namespace_lock=threading.RLock();self._upload_lock=threading.Lock()
         self.journal_dir=tokens.path.with_name('direct-uploads') if tokens is not None else None
     @property
     def base(self):
@@ -253,6 +262,7 @@ class NativeCloud:
         h=x.get('sha1','')
         return {'name':x['fn'],'is_dir':False,'size':size,'id':str(x['fid']),'pickcode':x.get('pc',''),
                 'hash_info':{'sha1':h.lower()} if str(x.get('fta'))=='1' and isinstance(h,str) and SHA.fullmatch(h) else {}}
+    @namespace_serialized
     def listing(self,path,page=1):
         seg=self.relative(path)
         cid=self.native.parent(seg,cached=True)
@@ -262,12 +272,14 @@ class NativeCloud:
             cid=self.native.parent(seg)
             total,rows=self.native.list_page(cid,(page-1)*100)
         return {'total':total,'content':[self.row(x) for x in rows]}
+    @namespace_serialized
     def get(self,path):
         seg=self.relative(path)
         if not seg:return {'is_dir':True,'size':0}
         row=self.native.entries(self.native.parent(seg[:-1])).get(seg[-1])
         if row is None:raise ValueError('115目标文件不存在')
         return self.row(row)
+    @namespace_serialized
     def api(self,endpoint,body):
         if endpoint!='mkdir':raise ValueError('不支持的115操作')
         seg=self.relative(body['path'])
@@ -277,6 +289,7 @@ class NativeCloud:
         self.native.invalidate_paths()
         self.native.request('POST','/open/folder/add',data={'pid':cid,'file_name':seg[-1]})
         return {}
+    @namespace_serialized
     def ensure_parent(self,segments):
         cid=self.native.cid
         for name in segments:
@@ -291,6 +304,7 @@ class NativeCloud:
             cid=str(row['fid'])
         self.native.remember_path(segments,cid)
         return cid
+    @namespace_serialized
     def preflight(self,path,size,mode):
         seg=self.relative(path)
         if not seg:raise ValueError('115目标文件不能为空')
@@ -324,50 +338,54 @@ class NativeCloud:
         return UploadJournal(self.journal_dir,self.base,path,fp,digest) if self.journal_dir else None
     def transfer(self,path,p,fp,digest,progress,rapid_only=False,rate=PAYLOAD_CAP):
         from .gateway import fingerprint
-        seg=self.relative(path)
-        if not seg:raise ValueError('115目标文件不能为空')
-        cid=self.ensure_parent(seg[:-1])
-        name=seg[-1];journal=self.journal(path,fp,digest);record=journal.data if journal else None
-        old=self.native.entries(cid).get(name)
-        if old is not None and native_matches(old,fp[2],digest):
-            return '115已有文件，完整性核验'
-        if old is not None and (not record or str(old.get('fc'))!='1' or str(old.get('fta'))=='1' or old.get('pc')!=record.get('pick_code')):
-            raise ValueError('115同名对象不同或未完成，禁止覆盖')
-        if record:
-            if rapid_only:
-                if record.get('phase')=='new' and record.get('rapid_miss') is True:
-                    raise RapidMiss('已有未命中记录；未传文件内容，明确选择限速迁移可继续')
-                raise ValueError('已有分片上传记录，请使用自动迁移继续')
-            if record.get('phase') in ('completing','awaiting_verification'):
-                return '此前分片完成请求已发送，仅重新核验'
-            if record.get('phase') not in ('new','parts') or not PICK.fullmatch(str(record.get('pick_code',''))):
-                raise ValueError('此前分片初始化结果不明确，未重新创建')
-            info=self.native.request('POST','/open/upload/resume',data={'file_size':str(fp[2]),'target':'U_1_'+cid,'fileid':digest.upper(),'pick_code':record['pick_code']}).get('data')
-            if not isinstance(info,dict) or info.get('bucket')!=record.get('bucket') or info.get('object')!=record.get('object') or info.get('pick_code')!=record['pick_code']:
-                raise ValueError('115续传对象与原记录不一致')
-        else:
-            info=self.native.initialize(cid,name,p,fp,digest)
-            if info.get('status')==2:return '115原生秒传命中（未传文件内容）'
-            if info.get('status')!=1:raise ValueError('115上传初始化状态未确认')
-            if rapid_only:
-                # init may create an unfinished cloud entry. Preserve its exact identity
-                # so a later, explicit upload can resume without replacing another file.
-                pc,bucket,obj=info.get('pick_code'),info.get('bucket'),info.get('object')
-                if journal and isinstance(pc,str) and PICK.fullmatch(pc) and isinstance(bucket,str) and bucket and isinstance(obj,str) and obj:
-                    journal.write(phase='new',rapid_miss=True,pick_code=pc,bucket=bucket,object=obj)
-                raise RapidMiss('115秒传未命中，未传文件内容')
-        try:
-            upload=OSSUpload(self.native,info,rate)
-            if journal and not record:
-                pc=info.get('pick_code')
-                if not isinstance(pc,str) or not PICK.fullmatch(pc):raise ValueError('115未返回有效续传编号')
-                journal.write(phase='new',pick_code=pc,bucket=info['bucket'],object=info['object'])
-            upload.upload(p,fp,progress,journal=journal)
-        except ValueError:raise
-        except Exception as exc:
-            from .gateway import log_safe_failure
-            log_safe_failure('oss',exc)
-            raise ValueError('OSS上传中断；源文件保留，请重新提交同一目标以续传或核验') from None
+        # Serialize namespace lookup/create/init, not the payload transfer.
+        with self._namespace_lock:
+            seg=self.relative(path)
+            if not seg:raise ValueError('115目标文件不能为空')
+            cid=self.ensure_parent(seg[:-1])
+            name=seg[-1];journal=self.journal(path,fp,digest);record=journal.data if journal else None
+            old=self.native.entries(cid).get(name)
+            if old is not None and native_matches(old,fp[2],digest):
+                return '115已有文件，完整性核验'
+            if old is not None and (not record or str(old.get('fc'))!='1' or str(old.get('fta'))=='1' or old.get('pc')!=record.get('pick_code')):
+                raise ValueError('115同名对象不同或未完成，禁止覆盖')
+            if record:
+                if rapid_only:
+                    if record.get('phase')=='new' and record.get('rapid_miss') is True:
+                        raise RapidMiss('已有未命中记录；未传文件内容，明确选择限速迁移可继续')
+                    raise ValueError('已有分片上传记录，请使用自动迁移继续')
+                if record.get('phase') in ('completing','awaiting_verification'):
+                    return '此前分片完成请求已发送，仅重新核验'
+                if record.get('phase') not in ('new','parts') or not PICK.fullmatch(str(record.get('pick_code',''))):
+                    raise ValueError('此前分片初始化结果不明确，未重新创建')
+                info=self.native.request('POST','/open/upload/resume',data={'file_size':str(fp[2]),'target':'U_1_'+cid,'fileid':digest.upper(),'pick_code':record['pick_code']}).get('data')
+                if not isinstance(info,dict) or info.get('bucket')!=record.get('bucket') or info.get('object')!=record.get('object') or info.get('pick_code')!=record['pick_code']:
+                    raise ValueError('115续传对象与原记录不一致')
+            else:
+                info=self.native.initialize(cid,name,p,fp,digest)
+                if info.get('status')==2:return '115原生秒传命中（未传文件内容）'
+                if info.get('status')!=1:raise ValueError('115上传初始化状态未确认')
+                if rapid_only:
+                    # init may create an unfinished cloud entry. Preserve its exact identity
+                    # so a later, explicit upload can resume without replacing another file.
+                    pc,bucket,obj=info.get('pick_code'),info.get('bucket'),info.get('object')
+                    if journal and isinstance(pc,str) and PICK.fullmatch(pc) and isinstance(bucket,str) and bucket and isinstance(obj,str) and obj:
+                        journal.write(phase='new',rapid_miss=True,pick_code=pc,bucket=bucket,object=obj)
+                    raise RapidMiss('115秒传未命中，未传文件内容')
+        # One actual payload stream preserves the configured total rate.
+        with self._upload_lock:
+            try:
+                upload=OSSUpload(self.native,info,rate)
+                if journal and not record:
+                    pc=info.get('pick_code')
+                    if not isinstance(pc,str) or not PICK.fullmatch(pc):raise ValueError('115未返回有效续传编号')
+                    journal.write(phase='new',pick_code=pc,bucket=info['bucket'],object=info['object'])
+                upload.upload(p,fp,progress,journal=journal)
+            except ValueError:raise
+            except Exception as exc:
+                from .gateway import log_safe_failure
+                log_safe_failure('oss',exc)
+                raise ValueError('OSS上传中断；源文件保留，请重新提交同一目标以续传或核验') from None
         if fingerprint(p)!=fp:raise ValueError('本地文件已变化')
         return '115 OSS直连上传返回成功'
     def confirm(self,path,size,digest,attempts=4):

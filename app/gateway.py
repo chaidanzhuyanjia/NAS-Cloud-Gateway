@@ -4,7 +4,8 @@ from pathlib import Path, PurePosixPath
 from copy import copy
 from . import settings as service_settings
 from .job_store import JobStore, MAX_BATCH
-from .maintenance import maintenance_lock
+from .maintenance import maintenance_lock, admission_lock
+from .batch_scheduler import BatchScheduler
 from .recovery import recovery_target
 from .evidence import Evidence
 from .account import Account, basic_credentials
@@ -81,8 +82,11 @@ class Gateway:
     def __init__(self,root,cloudprefix,ol,store,allow_upload=False):
         self.root=Path(root);
         if not parts(cloudprefix): raise ValueError('云端范围不能为空')
-        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=1); self.lock=threading.Lock(); self.evidence=Evidence(store.path); self.pan_tokens=Tokens(Path(store.path).with_name('pan115-tokens.json'))
+        self.prefix=cloudprefix; self.ol=ol; self.store=store; self.allow_upload=allow_upload; self.pool=ThreadPoolExecutor(max_workers=2); self.lock=threading.Lock(); self.evidence=Evidence(store.path); self.pan_tokens=Tokens(Path(store.path).with_name('pan115-tokens.json'))
         self.egress_check=None; self.queue_condition=threading.Condition(); self.stopping=False; self.auto_session=secrets.token_hex(12)
+        self.scheduler=BatchScheduler(self.pool,2,self.store.paused,self.store.is_queued)
+        self.auto_pool=ThreadPoolExecutor(max_workers=1)
+        self.auto_lock=threading.Lock();self.auto_dispatch={'running':False,'requested':False}
         self.attach_hash_cache()
     def attach_hash_cache(self):
         native=getattr(self.ol,'native',None)
@@ -102,13 +106,17 @@ class Gateway:
         with self.queue_condition:
             self.store.set_paused(paused)
             self.queue_condition.notify_all()
-        if not paused:self.pool.submit(self.drain_auto_release)
+        if not paused:
+            self.scheduler.resume()
+            self.schedule_auto_release()
 
     def close(self):
         with self.queue_condition:
             self.stopping=True
             self.queue_condition.notify_all()
+        self.scheduler.close()
         self.pool.shutdown(wait=False,cancel_futures=True)
+        self.auto_pool.shutdown(wait=False,cancel_futures=True)
 
     def upload_enabled(self):
         return self.allow_upload and (self.egress_check is None or self.egress_check())
@@ -124,38 +132,81 @@ class Gateway:
             if any(j.mode not in ('rapid','upload') for j in jobs):raise ValueError('仅核验不能自动删除本地文件')
             try:s=call({'action':'status'})
             except (OSError,ValueError):raise ValueError('清理服务未连接，不能开启自动释放') from None
-            if not s.get('available') or s.get('busy') or s.get('readiness'):raise ValueError('清理服务未就绪：'+('；'.join(s.get('readiness',[])) or '正在清理或未连接'))
+            if not s.get('available') or s.get('readiness'):raise ValueError('清理服务未就绪：'+('；'.join(s.get('readiness',[])) or '未连接'))
         if any(j.mode=='upload' for j in jobs): self.require_upload()
         for j in jobs:
             if j.mode not in ('verify','upload','rapid'): raise ValueError('未知任务')
             if j.mode=='rapid': client_from(self)
-            p=safe_local(self.root,j.local); fingerprint(p); cp=cloudpath(self.prefix,j.cloud)
             if not parts(j.cloud): raise ValueError('云端文件路径不能为空')
+            cloudpath(self.prefix,j.cloud)
         normalized=[Job(local='/'.join(parts(j.local)),cloud='/'.join(parts(j.cloud)),mode=j.mode,prompt_duplicate=j.prompt_duplicate) for j in jobs]
-        with self.lock:
-            kwargs={}
-            if replaces:kwargs['replaces']=replaces
-            if auto_release or auto_duplicate:kwargs['auto_session']=self.auto_session
-            if auto_duplicate and not auto_release:kwargs['duplicate_only']=True
-            ids=self.store.add_many(((j.local,j.cloud,j.mode) for j in normalized),**kwargs)
-            for i,j in zip(ids,normalized):
-                self.pool.submit(self.run_scheduled,i,j)
-            if auto_release or auto_duplicate or self.store.auto_summary(self.auto_session).get('pending'):self.pool.submit(self.drain_auto_release)
+        # No cloud calls under admission lock. Cleanup can atomically check
+        # queued source/target references before the final local mutation.
+        with admission_lock(self.store.path,create=True,wait=True):
+            for j in normalized:fingerprint(safe_local(self.root,j.local))
+            with self.lock:
+                kwargs={}
+                if replaces:kwargs['replaces']=replaces
+                if auto_release or auto_duplicate:kwargs['auto_session']=self.auto_session
+                if auto_duplicate and not auto_release:kwargs['duplicate_only']=True
+                ids=self.store.add_many(((j.local,j.cloud,j.mode) for j in normalized),**kwargs)
+                self.scheduler.submit_batch(self.run_scheduled,zip(ids,normalized))
         return ids
+
     def run_scheduled(self,i,j):
-        # Hold the shared lock for actual migration, not only submission.
-        # If a cleanup response was lost, wait for the agent's exclusive lock.
-        with maintenance_lock(self.store.path,create=True,wait=True):
-            self.run(i,j)
-        if not self.stopping and not self.store.paused():
-            self.drain_auto_release(incremental=True)
+        try:
+            with maintenance_lock(self.store.path,create=True,wait=True):
+                self.run(i,j)
+        finally:
+            if not self.stopping:self.schedule_auto_release()
+
+    def schedule_auto_release(self):
+        if self.stopping or self.store.paused() or not self.store.auto_summary(self.auto_session).get('pending'):return
+        with self.auto_lock:
+            if self.stopping:return
+            self.auto_dispatch['requested']=True
+            if self.auto_dispatch['running']:return
+            self.auto_dispatch['running']=True
+            try:self.auto_pool.submit(self._auto_loop)
+            except RuntimeError:
+                self.auto_dispatch['running']=False
+                if not self.stopping:raise
+
+    def _auto_loop(self):
+        # Coalesce completion notifications from both migration workers.
+        # Cleanup polling never occupies a file-processing slot.
+        while True:
+            with self.auto_lock:self.auto_dispatch['requested']=False
+            try:
+                if not self.stopping:self.drain_auto_release()
+            except Exception as exc:
+                log_safe_failure('auto-dispatch',exc)
+                self.store.cancel_auto_release(self.auto_session)
+            with self.auto_lock:
+                if self.stopping or not self.auto_dispatch['requested']:
+                    self.auto_dispatch['running']=False
+                    return
 
     def drain_auto_release(self,*,incremental=False):
-        # Same serial executor as migration. No automatic replay after restart.
         from .web_cleanup import call
-        while not self.stopping:
+        waited=False
+        while not self.stopping and not self.store.paused():
+            if not self.store.auto_summary(self.auto_session).get('pending'):return
+            try:
+                availability=call({'action':'availability'})
+                if availability.get('busy'):
+                    waited=True;time.sleep(1.5);continue
+                if waited:
+                    status=call({'action':'status'})
+                    if status.get('busy'):continue
+                    self.store.reconcile_cleanup(status.get('job_states',{}))
+                    waited=False
+            except Exception as exc:
+                log_safe_failure('auto-availability',exc)
+                self.store.cancel_auto_release(self.auto_session)
+                return
             operation=secrets.token_hex(12)
-            ids=self.store.next_auto_release(self.auto_session,operation,incremental=incremental)
+            ids=self.store.next_auto_release(self.auto_session,operation,incremental=True,concurrent=True)
             if not ids:return
             try:
                 row=call({'action':'auto_release','id':operation,'ids':ids})
@@ -170,8 +221,13 @@ class Gateway:
                 if incremental:return
             except Exception as exc:
                 log_safe_failure('auto-release',exc)
+                if isinstance(exc,ValueError) and str(exc)=='已有清理操作正在运行':
+                    # Explicit refusal before execution. Preserve this file
+                    # for manual release; do not recreate a revoked intent.
+                    self.store.finish_auto_release(operation,[],'其他清理已先提交；本地保留，可手动清理')
+                    waited=True
+                    continue
                 self.store.finish_auto_release(operation,[],'清理服务未确认结果；请检查隔离区，不自动重试')
-                # Do not start another operation if the previous outcome is uncertain.
                 self.store.cancel_auto_release(self.auto_session)
                 return
 
@@ -291,7 +347,8 @@ async def lifespan(app):
     app.state.g=Gateway(env('MEDIA_ROOT','/media'),values['CLOUD_PREFIX'],make_cloud(values),JobStore(db),False)
     configure_cloud(app.state.g,values)
     if os.name=='posix':
-        fd=os.open(Path(db).with_name('maintenance.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600);os.close(fd)
+        for name in ('maintenance.lock','admission.lock'):
+            fd=os.open(Path(db).with_name(name),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600);os.close(fd)
     broker=None
     if os.name=='posix' and env('WEB_CLEANUP_SOCKET'):
         from .token_broker import RefreshBroker,refresh_current
@@ -390,7 +447,7 @@ def jobs(req:Request): return req.app.state.g.store.rows()
 @app.get('/api/jobs/page',dependencies=[Depends(auth)])
 def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
     g=req.app.state.g
-    return {**g.store.page(limit,offset,state),'paused':g.store.paused(),'auto_release':g.store.auto_summary(g.auto_session)}
+    return {**g.store.page(limit,offset,state),'paused':g.store.paused(),'migration_workers':g.scheduler.workers,'auto_release':g.store.auto_summary(g.auto_session)}
 
 @app.get('/api/jobs/failed-selection',dependencies=[Depends(auth)])
 def failed_selection(req:Request):
@@ -637,7 +694,7 @@ async def put_settings(req:Request):
             g=req.app.state.g
             if g.store.active_count() or any(g.store.auto_summary(g.auto_session).get(x) for x in ('pending','sent')):
                 raise HTTPException(409,'有迁移、核验或自动释放任务，请在任务结束后保存配置')
-            with maintenance_lock(g.store.path,create=True):
+            with maintenance_lock(g.store.path,exclusive=True,create=True):
                 return apply_values(g)
     def apply_values(g):
             values=service_settings.merge(g.settings,patch)
