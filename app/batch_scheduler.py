@@ -2,9 +2,12 @@
 from collections import deque
 from threading import RLock
 
+FIXED_WORKERS=2
+
 class BatchScheduler:
     def __init__(self,pool,workers,paused,queued):
-        self.pool=pool;self.workers=workers
+        if workers!=FIXED_WORKERS:raise ValueError('migration workers fixed at 2')
+        self.pool=pool;self.workers=FIXED_WORKERS
         self.paused=paused;self.queued=queued
         self.lock=RLock();self.batches=deque()
         self.running=0;self.closed=False
@@ -15,18 +18,6 @@ class BatchScheduler:
             batch=deque((fn,i,j) for i,j in items)
             if batch:self.batches.append(batch)
             self._pump()
-
-    def resize(self,workers):
-        if not 1<=workers<=8:raise ValueError('invalid worker limit')
-        with self.lock:
-            if self.closed:return
-            self.workers=workers
-            # Lowering the limit only stops new admissions, never kills a task.
-            self._pump()
-
-    def demand(self):
-        with self.lock:
-            return self.running>=self.workers and bool(self.batches) and not self.paused()
 
     def resume(self):
         with self.lock:self._pump()
