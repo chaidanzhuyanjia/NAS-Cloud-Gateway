@@ -161,6 +161,33 @@ class JobStore:
         with closing(self.db()) as c:
             c.execute("update jobs set state=?,done=?,total=?,detail=?,updated=? where id=? and state!='cancelled'", (state, done, total, detail, time.time(), id))
 
+    def interrupt_unfinished(self,ident):
+        return self._interrupt_running((ident,))
+
+    def reconcile_orphaned(self,owned):
+        # Only call under the scheduler lock, with sole gateway ownership.
+        # No time-based guessing: a slow hash remains active indefinitely.
+        owned=set(owned)
+        with closing(self.db()) as c:
+            ids=[r[0] for r in c.execute("select id from jobs where state in ('hashing','uploading','verifying')") if r[0] not in owned]
+        return self._interrupt_running(ids)
+
+    def _interrupt_running(self,ids):
+        if not ids:return 0
+        detail='执行线程已退出，结果未确认；请重新核验或秒传，本地文件保留'
+        with closing(self.db()) as c:
+            c.execute('begin immediate')
+            try:
+                n=0
+                for ident in ids:
+                    changed=c.execute("update jobs set state='interrupted',detail=?,updated=? where id=? and state in ('hashing','uploading','verifying')",(detail,time.time(),ident)).rowcount
+                    if changed:
+                        n+=changed
+                        c.execute("update auto_release set state='interrupted',detail='迁移未确认，不自动释放' where job_id=? and state in ('pending','pending_duplicate')",(ident,))
+                c.commit();return n
+            except BaseException:
+                c.rollback();raise
+
     def verified_transfer(self, ident, size, detail, *, existing_duplicate=False):
         # Record the result and promote a duplicate-only deletion intent in
         # the same transaction. Revoked/expired intentions cannot be promoted.

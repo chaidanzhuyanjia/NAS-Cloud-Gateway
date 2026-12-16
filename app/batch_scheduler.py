@@ -10,7 +10,7 @@ class BatchScheduler:
         self.pool=pool;self.workers=FIXED_WORKERS
         self.paused=paused;self.queued=queued
         self.lock=RLock();self.batches=deque()
-        self.running=0;self.closed=False
+        self.running=0;self.closed=False;self.active_ids=set()
 
     def submit_batch(self,fn,items):
         with self.lock:
@@ -18,6 +18,10 @@ class BatchScheduler:
             batch=deque((fn,i,j) for i,j in items)
             if batch:self.batches.append(batch)
             self._pump()
+
+    def reconcile(self,repair):
+        # Freeze admissions/completions while comparing the DB with owned slots.
+        with self.lock:return repair(tuple(self.active_ids))
 
     def resume(self):
         with self.lock:self._pump()
@@ -29,10 +33,10 @@ class BatchScheduler:
             fn,i,j=batch.popleft()
             if batch:self.batches.append(batch)
             if not self.queued(i):continue
-            self.running+=1
+            self.running+=1;self.active_ids.add(i)
             try:self.pool.submit(self._run,fn,i,j)
             except BaseException:
-                self.running-=1
+                self.active_ids.discard(i);self.running-=1
                 self.batches.appendleft(deque([(fn,i,j)]))
                 raise
 
@@ -40,7 +44,7 @@ class BatchScheduler:
         try:fn(i,j)
         finally:
             with self.lock:
-                self.running-=1
+                self.active_ids.discard(i);self.running-=1
                 self._pump()
 
     def close(self):

@@ -161,7 +161,13 @@ class Gateway:
             with maintenance_lock(self.store.path,create=True,wait=True):
                 self.run(i,j)
         finally:
-            if not self.stopping:self.schedule_auto_release()
+            # A worker can exit even when its final SQLite write failed.
+            # Never leave an uncertain result eligible for cleanup.
+            try:self.store.interrupt_unfinished(i)
+            except Exception as exc:log_safe_failure('finalize-job',exc)
+            if not self.stopping:
+                try:self.schedule_auto_release()
+                except Exception as exc:log_safe_failure('schedule-auto-release',exc)
 
     def schedule_auto_release(self):
         if self.stopping or self.store.paused() or not self.store.auto_summary(self.auto_session).get('pending'):return
@@ -344,6 +350,16 @@ def configure_cloud(g,values):
 async def lifespan(app):
     db = env('DB_PATH','/data/jobs.sqlite')
     Path(db).parent.mkdir(parents=True,exist_ok=True)
+    # Acquire ownership before JobStore startup mutates interrupted records.
+    # Existing deployments use a single Uvicorn worker; refuse a second owner.
+    if os.name=='posix':
+        with maintenance_lock(db,exclusive=True,create=True,_name='gateway-instance.lock'):
+            async with gateway_lifespan(app,db):yield
+    else:
+        async with gateway_lifespan(app,db):yield
+
+@asynccontextmanager
+async def gateway_lifespan(app,db):
     app.state.account=Account(Path(db).with_name('account.json'),env('GATEWAY_USERNAME','admin'),env('GATEWAY_PASSWORD'))
     app.state.sessions=Sessions(Path(db).with_name('login-sessions.sqlite'))
     app.state.settings_path = Path(db).with_name('service-settings.json')
@@ -452,6 +468,8 @@ def jobs(req:Request): return req.app.state.g.store.rows()
 @app.get('/api/jobs/page',dependencies=[Depends(auth)])
 def jobs_page(req:Request,limit:int=50,offset:int=0,state:str=''):
     g=req.app.state.g
+    repaired=g.scheduler.reconcile(g.store.reconcile_orphaned)
+    if repaired:log.warning('reconciled orphan migration records: %d',repaired)
     return {**g.store.page(limit,offset,state),'paused':g.store.paused(),'migration_workers':g.scheduler.workers,'migration_load':{'reason':'fixed','default':FIXED_WORKERS,'maximum':FIXED_WORKERS},'auto_release':g.store.auto_summary(g.auto_session)}
 
 @app.get('/api/jobs/failed-selection',dependencies=[Depends(auth)])
